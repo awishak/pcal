@@ -2,6 +2,22 @@
 
 Volatile working state. Update this as work moves. Durable rules live in `CLAUDE.md`.
 
+## Player Season tab (built 2026-09-01, not deployed)
+
+New stats sub-page, `PlayerSeasonView` in App.jsx, keyed `playerseason`, sitting next to Game Search under Game Data. adminOnly tile, unlisted but reachable at `/stats/playerseason`, the same arrangement scouting has. Wide layout (max-w-6xl).
+
+One row per player, team and year. Game Search answers "which games," this answers "which seasons." Season Stats stays as it is: it merges a player across every season you select, which is a different question.
+
+Decisions:
+
+- Rows build from GAME_LOG, not from DATA, so the game scope can be switched between all games (R/P/C), regular season only, and playoffs only. DATA is fixed at all counted games and could not serve the toggle.
+- Age, AI Score, AI rank and award are read from DATA and do not move with the scope, since AI Score is defined over all counted games. Said so in a footnote under the table.
+- TM PTS% recomputes per scope, so it matches the games on screen.
+- Per game and Totals swap the counting columns. Percentages, TM PTS%, AI Score and award show in both.
+- Stat conditions list per-game and total entries separately (PPG vs PTS (total)) instead of following the table mode, so a condition keeps its meaning when the mode flips.
+- Guests are one pooled row per team, so they are off by default, same as scouting.
+- Verified against the live log: 1,330 player seasons on all games, 1,321 regular season, 683 playoffs, and zero player-years split across two teams in league history.
+
 ## Similarity Scores tab (built and deployed 2026-08-20)
 
 Replaced the NBA Comps tab under AI Analysis. The old tab held two hand-written blocks, 50 PCAL-to-NBA player comparisons and 15 "PCAL Player Twins" pairs, both pure prose with no computation behind them. Both are gone. They are recoverable from git history at 977e2da if any of that writing is wanted again.
