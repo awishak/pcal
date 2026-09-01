@@ -3387,6 +3387,7 @@ function AppInner() {
       { key: "allgames", label: "View All Games by Week", desc: "Browse the full season schedule" },
       { key: "matchups", label: "Matchup History", desc: "Head-to-head team records" },
       { key: "gamesearch", label: "Game Search", desc: "Filter every game by player, team, stats, and more" },
+      { key: "playerseason", label: "Player Season", desc: "Every player season, filtered and sorted any way you like. Best on desktop.", adminOnly: true },
     ]},
     { title: "AI Analysis", cards: [
       { key: "stat_explainers", label: "Explaining AI Score and Game Score", desc: "How we measure player value" },
@@ -3519,7 +3520,7 @@ function AppInner() {
       </div>
 
       {/* Content area */}
-      <div className={`${tab === "scouting" || tab === "similarity" ? "max-w-6xl" : "max-w-lg"} mx-auto px-4 py-4`}>
+      <div className={`${tab === "scouting" || tab === "playerseason" || tab === "similarity" ? "max-w-6xl" : "max-w-lg"} mx-auto px-4 py-4`}>
 
         {announcement && (
           <div className="mb-3 rounded-2xl bg-amber-50 border border-amber-200 p-3">
@@ -4225,6 +4226,13 @@ function AppInner() {
         )}
         {tab === "gamesearch" && (
           <GameSearchView goToPlayer={goToPlayer} />
+        )}
+        {/* Unlisted, not gated, the same way scouting is: the tile is adminOnly
+            so nothing links here, but /stats/playerseason works for anyone with
+            the URL. game_log is public read, so the page publishes the
+            presentation and not new data. */}
+        {tab === "playerseason" && (
+          <PlayerSeasonView onBack={() => setTab("stats_home")} goToPlayer={goToPlayer} />
         )}
         {tab === "elo" && (
           <EloView />
@@ -17398,6 +17406,491 @@ function scoutTeamAggregate(team, yrSet) {
     ts: (2 * possTotal) > 0 ? t.pts / (2 * possTotal) : null,
     poss: per(possTotal),
   };
+}
+
+// ============================================================
+// PLAYER SEASON (admin only, desktop layout)
+// One row per player, team and season, built straight from GAME_LOG so the
+// game-type scope can be switched between all games, regular season and
+// playoffs. Age, AI Score, AI rank and award are read from the derived DATA
+// array, which is always computed over all counted games, so those four
+// columns hold still when the scope changes.
+// ============================================================
+
+const PS_SCOPES = [
+  { key: "all", label: "All games", types: ["R", "P", "C"], note: "regular season, playoffs and championship" },
+  { key: "reg", label: "Regular season", types: ["R"], note: "regular season games only" },
+  { key: "post", label: "Playoffs", types: ["P", "C"], note: "playoff and championship games only" },
+];
+
+// How a team finished that season, ranked so the column sorts deepest run first.
+const PS_FINISH_RANK = { Champ: 4, Finals: 3, Semis: 2, Missed: 1 };
+const PS_FINISHES = ["Champ", "Finals", "Semis", "Missed"];
+
+// Stats the condition builder can test. Per-game and total entries are listed
+// separately rather than following the table mode, so a condition keeps its
+// meaning no matter which way the table happens to be showing.
+const PS_COND_STATS = [
+  { key: "g", label: "G", get: r => r.g },
+  { key: "ppg", label: "PPG", get: r => r.avg.ppg },
+  { key: "rpg", label: "RPG", get: r => r.avg.rpg },
+  { key: "apg", label: "APG", get: r => r.avg.apg },
+  { key: "spg", label: "SPG", get: r => r.avg.spg },
+  { key: "bpg", label: "BPG", get: r => r.avg.bpg },
+  { key: "gmscpg", label: "GmSc/G", get: r => r.avg.gmsc },
+  { key: "pts", label: "PTS (total)", get: r => r.totals.pts },
+  { key: "reb", label: "REB (total)", get: r => r.totals.reb },
+  { key: "ast", label: "AST (total)", get: r => r.totals.ast },
+  { key: "stl", label: "STL (total)", get: r => r.totals.stl },
+  { key: "blk", label: "BLK (total)", get: r => r.totals.blk },
+  { key: "gmsc", label: "GmSc (total)", get: r => r.totals.gmsc },
+  { key: "fgm", label: "FGM", get: r => r.totals.fgm },
+  { key: "fga", label: "FGA", get: r => r.totals.fga },
+  { key: "tpm", label: "3PM", get: r => r.totals.tpm },
+  { key: "tpa", label: "3PA", get: r => r.totals.tpa },
+  { key: "ftm", label: "FTM", get: r => r.totals.ftm },
+  { key: "fta", label: "FTA", get: r => r.totals.fta },
+  { key: "fgpct", label: "FG%", get: r => r.fg == null ? null : r.fg * 100 },
+  { key: "tppct", label: "3P%", get: r => r.tp == null ? null : r.tp * 100 },
+  { key: "ftpct", label: "FT%", get: r => r.ft == null ? null : r.ft * 100 },
+  { key: "tspct", label: "TS%", get: r => r.ts == null ? null : r.ts * 100 },
+  { key: "tmptspct", label: "TM PTS%", get: r => r.tmPtsPct },
+  { key: "poss", label: "POSS/G", get: r => r.poss },
+  { key: "ai", label: "AI Score", get: r => r.aiScore },
+  { key: "age", label: "Age", get: r => r.age },
+];
+
+function psCondValue(row, key) {
+  const opt = PS_COND_STATS.find(o => o.key === key);
+  return opt ? opt.get(row) : null;
+}
+
+// Every player season in league history, one row each, filterable and sortable.
+// Sits beside Game Search: that page answers "which games," this one answers
+// "which seasons."
+function PlayerSeasonView({ onBack, goToPlayer }) {
+  const [scope, setScope] = useState("all");
+  const [mode, setMode] = useState("per");
+  const [playerQ, setPlayerQ] = useState("");
+  const [yearSel, setYearSel] = useState([]);
+  const [teamSel, setTeamSel] = useState([]);
+  const [minG, setMinG] = useState("");
+  const [ageMin, setAgeMin] = useState("");
+  const [ageMax, setAgeMax] = useState("");
+  const [awardSel, setAwardSel] = useState("");
+  const [finishSel, setFinishSel] = useState([]);
+  const [condRows, setCondRows] = useState([]);
+  // Guest buckets are a team's guests pooled into one row, not a person, so
+  // they stay out unless asked for.
+  const [showGuests, setShowGuests] = useState(false);
+  const [sortKey, setSortKey] = useState("aiScore");
+  const [sortDir, setSortDir] = useState("desc");
+  const [limit, setLimit] = useState(100);
+  const [filtersOpen, setFiltersOpen] = useState(true);
+
+  const allYears = useMemo(() => {
+    const s = new Set();
+    for (const r of GAME_LOG) if (r[20]) s.add(r[20]);
+    return [...s].sort((a, b) => b - a);
+  }, [GAME_LOG.length]);
+
+  const allTeams = useMemo(() => {
+    const s = new Set();
+    for (const r of GAME_LOG) if (r[1]) s.add(r[1]);
+    const cur = TEAMS_2026.filter(t => s.has(t));
+    const rest = [...s].filter(t => !TEAMS_2026.includes(t)).sort();
+    return [...cur, ...rest];
+  }, [GAME_LOG.length]);
+
+  const dataIdx = useMemo(() => scoutDataIndex(), [DATA.length]);
+
+  // Every player season under the current scope. Built once per scope, then
+  // filtered, so changing a filter never re-walks the 8,700-row game log.
+  const seasonRows = useMemo(() => {
+    const types = new Set((PS_SCOPES.find(s => s.key === scope) || PS_SCOPES[0]).types);
+    const groups = new Map();
+    for (const r of GAME_LOG) {
+      if (r[6] !== 1 || !types.has(r[5])) continue;
+      const pkey = thNorm(r[0]);
+      const k = pkey + "|" + r[1] + "|" + r[20];
+      let e = groups.get(k);
+      if (!e) { e = { key: k, pkey, name: thCanon(r[0]), team: r[1], year: r[20], rows: [] }; groups.set(k, e); }
+      e.rows.push(r);
+    }
+    // Team points under the same scope, so TM PTS% matches what is on screen.
+    const teamPts = {};
+    for (const e of groups.values()) {
+      const tk = e.team + "|" + e.year;
+      let p = teamPts[tk] || 0;
+      for (const r of e.rows) p += r[7] || 0;
+      teamPts[tk] = p;
+    }
+    const out = [];
+    for (const e of groups.values()) {
+      const agg = thAggregate(e.rows);
+      const dv = dataIdx[e.pkey + "|" + e.team + "|" + e.year];
+      const ts = TEAM_SEASONS[e.team + "-" + e.year] || null;
+      const tp = teamPts[e.team + "|" + e.year] || 0;
+      const guest = thIsGuest(e.name);
+      out.push({
+        key: e.key, pkey: e.pkey, name: e.name, isGuest: guest,
+        display: guest ? ((String(e.name).trim().split(/\s+/)[1] || "") + " Guest").trim() : formatName(e.name),
+        team: e.team, year: e.year,
+        g: agg.g, totals: agg.totals, avg: agg.avg,
+        fg: agg.fg, tp: agg.tp, ft: agg.ft, ts: agg.ts,
+        poss: agg.g ? scoutPossTotal(agg.totals) / agg.g : null,
+        tmPtsPct: tp > 0 ? (agg.totals.pts / tp) * 100 : null,
+        age: dv ? dv.age : null,
+        aiScore: dv ? dv.aiScore : null,
+        aiRank: dv ? dv.aiRank : null,
+        award: dv ? dv.award : "",
+        rec: ts ? ts.w + "-" + ts.l : null,
+        winPct: ts && (ts.w + ts.l) > 0 ? ts.w / (ts.w + ts.l) : null,
+        finish: ts ? ts.final : null,
+      });
+    }
+    return out;
+  }, [scope, dataIdx, GAME_LOG.length]);
+
+  const num1 = (v) => v == null ? "—" : v.toFixed(1);
+  const int0 = (v) => v == null ? "—" : String(v);
+  const pct1 = (v) => v == null ? "—" : (v * 100).toFixed(1);
+
+  const HEAD_COLS = [
+    { key: "display", label: "Player", str: true, get: r => r.display, align: "left", player: true },
+    { key: "team", label: "Team", str: true, get: r => r.team, align: "left" },
+    { key: "year", label: "Year", get: r => r.year, fmt: int0 },
+    { key: "rec", label: "W-L", get: r => r.winPct, cell: r => r.rec || "—" },
+    { key: "finish", label: "Finish", get: r => r.finish ? PS_FINISH_RANK[r.finish] : null, cell: r => r.finish || "—", align: "left" },
+    { key: "age", label: "Age", get: r => r.age, fmt: int0 },
+    { key: "g", label: "G", get: r => r.g, fmt: int0 },
+  ];
+  const PER_COLS = [
+    { key: "ppg", label: "PPG", get: r => r.avg.ppg, fmt: num1 },
+    { key: "rpg", label: "RPG", get: r => r.avg.rpg, fmt: num1 },
+    { key: "apg", label: "APG", get: r => r.avg.apg, fmt: num1 },
+    { key: "spg", label: "SPG", get: r => r.avg.spg, fmt: num1 },
+    { key: "bpg", label: "BPG", get: r => r.avg.bpg, fmt: num1 },
+    { key: "gmscpg", label: "GmSc", get: r => r.avg.gmsc, fmt: num1 },
+    { key: "poss", label: "POSS", get: r => r.poss, fmt: num1 },
+  ];
+  const TOT_COLS = [
+    { key: "pts", label: "PTS", get: r => r.totals.pts, fmt: int0 },
+    { key: "reb", label: "REB", get: r => r.totals.reb, fmt: int0 },
+    { key: "ast", label: "AST", get: r => r.totals.ast, fmt: int0 },
+    { key: "stl", label: "STL", get: r => r.totals.stl, fmt: int0 },
+    { key: "blk", label: "BLK", get: r => r.totals.blk, fmt: int0 },
+    { key: "fgm", label: "FGM", get: r => r.totals.fgm, fmt: int0 },
+    { key: "fga", label: "FGA", get: r => r.totals.fga, fmt: int0 },
+    { key: "tpm", label: "3PM", get: r => r.totals.tpm, fmt: int0 },
+    { key: "tpa", label: "3PA", get: r => r.totals.tpa, fmt: int0 },
+    { key: "ftm", label: "FTM", get: r => r.totals.ftm, fmt: int0 },
+    { key: "fta", label: "FTA", get: r => r.totals.fta, fmt: int0 },
+    { key: "gmsc", label: "GmSc", get: r => r.totals.gmsc, fmt: num1 },
+  ];
+  const TAIL_COLS = [
+    { key: "fg", label: "FG%", get: r => r.fg, fmt: pct1, att: r => r.totals.fga },
+    { key: "tp", label: "3P%", get: r => r.tp, fmt: pct1, att: r => r.totals.tpa, band: "tp" },
+    { key: "ft", label: "FT%", get: r => r.ft, fmt: pct1, att: r => r.totals.fta, band: "ft" },
+    { key: "ts", label: "TS%", get: r => r.ts, fmt: pct1, att: r => r.totals.fga },
+    { key: "tmPtsPct", label: "TM PTS%", get: r => r.tmPtsPct, fmt: num1 },
+    { key: "aiScore", label: "AI", get: r => r.aiScore, fmt: num1 },
+    { key: "aiRank", label: "AI RK", get: r => r.aiRank, fmt: int0 },
+    { key: "award", label: "Award", str: true, get: r => r.award || "", cell: r => r.award || "—", align: "left" },
+  ];
+  const COLS = [...HEAD_COLS, ...(mode === "per" ? PER_COLS : TOT_COLS), ...TAIL_COLS];
+
+  const filtered = useMemo(() => {
+    const q = playerQ.toLowerCase().trim();
+    const yrs = new Set(yearSel), tms = new Set(teamSel), fins = new Set(finishSel);
+    const gMin = minG === "" ? null : parseInt(minG, 10);
+    const aMin = ageMin === "" ? null : parseFloat(ageMin);
+    const aMax = ageMax === "" ? null : parseFloat(ageMax);
+    const conds = condRows.filter(c => c.stat && c.val !== "" && !isNaN(parseFloat(c.val)));
+    const out = [];
+    for (const r of seasonRows) {
+      if (!showGuests && r.isGuest) continue;
+      if (q && !r.name.toLowerCase().includes(q) && !r.display.toLowerCase().includes(q)) continue;
+      if (yrs.size && !yrs.has(r.year)) continue;
+      if (tms.size && !tms.has(r.team)) continue;
+      if (gMin != null && !isNaN(gMin) && r.g < gMin) continue;
+      if (aMin != null && (r.age == null || r.age < aMin)) continue;
+      if (aMax != null && (r.age == null || r.age > aMax)) continue;
+      if (awardSel === "any" && !r.award) continue;
+      if (awardSel === "first" && r.award !== "MVP" && r.award !== "All-PCAL") continue;
+      if (awardSel === "MVP" && r.award !== "MVP") continue;
+      if (awardSel === "Second Team" && r.award !== "Second Team") continue;
+      if (fins.size && (!r.finish || !fins.has(r.finish))) continue;
+      let ok = true;
+      for (const c of conds) {
+        const v = psCondValue(r, c.stat);
+        const target = parseFloat(c.val);
+        if (v == null) { ok = false; break; }
+        if (c.op === ">=" && !(v >= target)) { ok = false; break; }
+        if (c.op === ">" && !(v > target)) { ok = false; break; }
+        if (c.op === "<=" && !(v <= target)) { ok = false; break; }
+        if (c.op === "<" && !(v < target)) { ok = false; break; }
+        if (c.op === "=" && !(v === target)) { ok = false; break; }
+      }
+      if (!ok) continue;
+      out.push(r);
+    }
+    const col = COLS.find(c => c.key === sortKey) || COLS[0];
+    const dir = sortDir === "desc" ? -1 : 1;
+    out.sort((a, b) => {
+      if (col.str) {
+        const d = String(col.get(a)).localeCompare(String(col.get(b)));
+        return d * dir || a.year - b.year;
+      }
+      const av = col.get(a), bv = col.get(b);
+      const d = (av == null ? -Infinity : av) - (bv == null ? -Infinity : bv);
+      return d * dir || a.display.localeCompare(b.display);
+    });
+    return out;
+  }, [seasonRows, playerQ, yearSel, teamSel, minG, ageMin, ageMax, awardSel, finishSel, condRows, showGuests, sortKey, sortDir, mode]);
+
+  // Reset the page size whenever the result set changes underneath it.
+  useEffect(() => { setLimit(100); }, [seasonRows, playerQ, yearSel, teamSel, minG, ageMin, ageMax, awardSel, finishSel, condRows, showGuests]);
+
+  const toggleIn = (arr, val, setter) => setter(arr.includes(val) ? arr.filter(x => x !== val) : [...arr, val]);
+  const toggleSort = (col) => {
+    if (sortKey === col.key) setSortDir(d => d === "desc" ? "asc" : "desc");
+    else { setSortKey(col.key); setSortDir(col.str ? "asc" : "desc"); }
+  };
+  const arrow = (key) => sortKey === key ? (sortDir === "desc" ? " ↓" : " ↑") : "";
+
+  const clearAll = () => {
+    setPlayerQ(""); setYearSel([]); setTeamSel([]); setMinG("");
+    setAgeMin(""); setAgeMax(""); setAwardSel(""); setFinishSel([]); setCondRows([]);
+  };
+
+  const activeFilters =
+    (playerQ ? 1 : 0) + (yearSel.length ? 1 : 0) + (teamSel.length ? 1 : 0) +
+    (minG !== "" ? 1 : 0) + (ageMin !== "" || ageMax !== "" ? 1 : 0) +
+    (awardSel ? 1 : 0) + (finishSel.length ? 1 : 0) + condRows.length;
+
+  const PRESETS = [
+    { key: "20ppg", label: "20+ PPG", apply: () => { setCondRows([{ stat: "ppg", op: ">=", val: 20 }]); setMinG("5"); } },
+    { key: "10rpg", label: "10+ RPG", apply: () => { setCondRows([{ stat: "rpg", op: ">=", val: 10 }]); setMinG("5"); } },
+    { key: "5apg", label: "5+ APG", apply: () => { setCondRows([{ stat: "apg", op: ">=", val: 5 }]); setMinG("5"); } },
+    { key: "mvp", label: "MVP seasons", apply: () => setAwardSel("MVP") },
+    { key: "first", label: "First Team seasons", apply: () => setAwardSel("first") },
+    { key: "allpcal", label: "Any All-PCAL honor", apply: () => setAwardSel("any") },
+    { key: "champ", label: "Championship teams", apply: () => setFinishSel(["Champ"]) },
+    { key: "eff", label: "50% FG on 100+ FGA", apply: () => setCondRows([{ stat: "fga", op: ">=", val: 100 }, { stat: "fgpct", op: ">=", val: 50 }]) },
+    { key: "shoot", label: "35% 3P on 20+ 3PA", apply: () => setCondRows([{ stat: "tpa", op: ">=", val: 20 }, { stat: "tppct", op: ">=", val: 35 }]) },
+    { key: "vol", label: "30% of team points", apply: () => setCondRows([{ stat: "tmptspct", op: ">=", val: 30 }]) },
+    { key: "teen", label: "Teen seasons", apply: () => { setAgeMin(""); setAgeMax("19"); } },
+    { key: "forty", label: "40 and over", apply: () => { setAgeMin("40"); setAgeMax(""); } },
+    { key: "iron", label: "12+ games", apply: () => setCondRows([{ stat: "g", op: ">=", val: 12 }]) },
+  ];
+
+  const scopeNote = (PS_SCOPES.find(s => s.key === scope) || PS_SCOPES[0]).note;
+  const shown = filtered.slice(0, limit);
+  const chip = (on) => `px-2.5 py-1 rounded-lg text-[13px] font-bold transition-all ${on ? "bg-gray-900 text-white" : "bg-gray-100 text-gray-600 hover:bg-gray-200"}`;
+
+  return (
+    <div>
+      <div className="flex items-center gap-3 mb-1">
+        <button onClick={onBack} className="text-[13px] font-bold text-gray-400 hover:text-gray-900">← Stats</button>
+      </div>
+      <h1 className="text-2xl font-black text-gray-900 tracking-tight mb-1">Player Season</h1>
+      <p className="text-[13px] text-gray-500 mb-4">
+        Every player season in PCAL history, one row per player, team and year. Currently counting {scopeNote}.
+      </p>
+
+      {/* Scope and mode. Both sit above the filters because they change what
+          every number below them means. */}
+      <div className="flex flex-wrap items-center gap-4 mb-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[13px] font-black text-gray-900 mr-1">Games</span>
+          {PS_SCOPES.map(s => (
+            <button key={s.key} onClick={() => setScope(s.key)} className={chip(scope === s.key)}>{s.label}</button>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[13px] font-black text-gray-900 mr-1">Show</span>
+          <button onClick={() => setMode("per")} className={chip(mode === "per")}>Per game</button>
+          <button onClick={() => setMode("tot")} className={chip(mode === "tot")}>Totals</button>
+        </div>
+      </div>
+
+      {/* Quick filters */}
+      <div className="mb-3">
+        <p className="text-[13px] font-black text-gray-900 mb-1.5">Quick filters</p>
+        <div className="flex flex-wrap gap-1.5">
+          {PRESETS.map(p => (
+            <button key={p.key} onClick={() => { clearAll(); p.apply(); }} className="px-2.5 py-1 rounded-lg text-[13px] font-bold bg-gray-100 text-gray-600 hover:bg-gray-200 transition-all">
+              {p.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Filters */}
+      <div className="rounded-2xl border border-gray-100 mb-4">
+        <button onClick={() => setFiltersOpen(o => !o)} className="w-full flex items-center justify-between px-4 py-3">
+          <span className="text-[13px] font-black text-gray-900">
+            Filters{activeFilters ? ` (${activeFilters} active)` : ""}
+          </span>
+          <span className="text-[13px] font-bold text-gray-400">{filtersOpen ? "Hide" : "Show"}</span>
+        </button>
+        {filtersOpen && (
+          <div className="px-4 pb-4 space-y-3 border-t border-gray-100 pt-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <input value={playerQ} onChange={e => setPlayerQ(e.target.value)} placeholder="Player name"
+                className="px-3 py-1.5 rounded-lg border border-gray-200 text-[13px] w-56" />
+              <label className="text-[13px] font-bold text-gray-900">Min G
+                <input value={minG} onChange={e => setMinG(e.target.value)} inputMode="numeric"
+                  className="ml-2 px-2 py-1.5 rounded-lg border border-gray-200 text-[13px] w-16 font-normal" />
+              </label>
+              <label className="text-[13px] font-bold text-gray-900">Age
+                <input value={ageMin} onChange={e => setAgeMin(e.target.value)} inputMode="numeric" placeholder="min"
+                  className="ml-2 px-2 py-1.5 rounded-lg border border-gray-200 text-[13px] w-16 font-normal" />
+                <input value={ageMax} onChange={e => setAgeMax(e.target.value)} inputMode="numeric" placeholder="max"
+                  className="ml-1.5 px-2 py-1.5 rounded-lg border border-gray-200 text-[13px] w-16 font-normal" />
+              </label>
+              <ScoutSwitch on={showGuests} onChange={() => setShowGuests(v => !v)} label="Guests"
+                hint="one pooled row per team, not a person" />
+              {activeFilters > 0 && (
+                <button onClick={clearAll} className="ml-auto px-2.5 py-1 rounded-lg text-[13px] font-bold bg-gray-900 text-white">Clear all</button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[13px] font-black text-gray-900 mr-1">Season</span>
+              {allYears.map(y => (
+                <button key={y} onClick={() => toggleIn(yearSel, y, setYearSel)} className={`${chip(yearSel.includes(y))} tabular-nums`}>{y}</button>
+              ))}
+              {yearSel.length > 0 && <button onClick={() => setYearSel([])} className="text-[13px] font-bold text-gray-400 hover:text-gray-900 ml-1">Clear</button>}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[13px] font-black text-gray-900 mr-1">Team</span>
+              {allTeams.map(t => (
+                <button key={t} onClick={() => toggleIn(teamSel, t, setTeamSel)} className={chip(teamSel.includes(t))}>{t}</button>
+              ))}
+              {teamSel.length > 0 && <button onClick={() => setTeamSel([])} className="text-[13px] font-bold text-gray-400 hover:text-gray-900 ml-1">Clear</button>}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[13px] font-black text-gray-900 mr-1">Award</span>
+              {[
+                { key: "any", label: "Any honor" },
+                { key: "MVP", label: "MVP" },
+                { key: "first", label: "First Team" },
+                { key: "Second Team", label: "Second Team" },
+              ].map(a => (
+                <button key={a.key} onClick={() => setAwardSel(awardSel === a.key ? "" : a.key)} className={chip(awardSel === a.key)}>{a.label}</button>
+              ))}
+              <span className="text-[13px] font-black text-gray-900 ml-3 mr-1">Team finish</span>
+              {PS_FINISHES.map(f => (
+                <button key={f} onClick={() => toggleIn(finishSel, f, setFinishSel)} className={chip(finishSel.includes(f))}>{f}</button>
+              ))}
+            </div>
+
+            <div>
+              <div className="flex items-center gap-2 mb-1.5">
+                <span className="text-[13px] font-black text-gray-900">Stat conditions</span>
+                <button onClick={() => setCondRows([...condRows, { stat: "ppg", op: ">=", val: "" }])}
+                  className="px-2.5 py-1 rounded-lg text-[13px] font-bold bg-gray-100 text-gray-600 hover:bg-gray-200">Add</button>
+              </div>
+              {condRows.length === 0 && <p className="text-[13px] text-gray-400">No conditions. Add one to filter on any stat.</p>}
+              <div className="space-y-1.5">
+                {condRows.map((c, i) => (
+                  <div key={i} className="flex items-center gap-1.5">
+                    <select value={c.stat} onChange={e => setCondRows(condRows.map((x, j) => j === i ? { ...x, stat: e.target.value } : x))}
+                      className="px-2 py-1.5 rounded-lg border border-gray-200 text-[13px]">
+                      {PS_COND_STATS.map(o => <option key={o.key} value={o.key}>{o.label}</option>)}
+                    </select>
+                    <select value={c.op} onChange={e => setCondRows(condRows.map((x, j) => j === i ? { ...x, op: e.target.value } : x))}
+                      className="px-2 py-1.5 rounded-lg border border-gray-200 text-[13px]">
+                      {[">=", ">", "<=", "<", "="].map(o => <option key={o} value={o}>{o}</option>)}
+                    </select>
+                    <input value={c.val} onChange={e => setCondRows(condRows.map((x, j) => j === i ? { ...x, val: e.target.value } : x))}
+                      inputMode="decimal" className="px-2 py-1.5 rounded-lg border border-gray-200 text-[13px] w-20" />
+                    <button onClick={() => setCondRows(condRows.filter((_, j) => j !== i))}
+                      className="px-2 py-1.5 rounded-lg text-[13px] font-bold text-gray-400 hover:text-gray-900">Remove</button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="flex items-baseline gap-2 mb-2">
+        <span className="text-[13px] font-black text-gray-900">{filtered.length} season{filtered.length === 1 ? "" : "s"}</span>
+        {filtered.length > shown.length && <span className="text-[13px] text-gray-500">showing the first {shown.length}</span>}
+      </div>
+
+      <div className="rounded-2xl border border-gray-100 overflow-x-auto">
+        <table className="w-full text-[13px]">
+          <thead>
+            <tr className="border-b border-gray-100 text-gray-900">
+              {COLS.map((c, i) => (
+                <th key={c.key}
+                  onClick={() => toggleSort(c)}
+                  className={`px-2 py-2 font-black whitespace-nowrap cursor-pointer select-none hover:bg-gray-50 ${c.align === "left" ? "text-left" : "text-center"} ${i === 0 ? "sticky left-0 bg-white z-20" : ""}`}>
+                  {c.label}{arrow(c.key)}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {shown.map(r => (
+              <tr key={r.key} className="border-b border-gray-50 hover:bg-gray-50">
+                {COLS.map(c => {
+                  const raw = c.get(r);
+                  const text = c.cell ? c.cell(r) : (c.fmt ? c.fmt(raw) : (raw == null ? "—" : String(raw)));
+                  if (c.player) {
+                    return (
+                      <td key={c.key} className="px-2 py-1.5 text-left font-bold text-gray-900 whitespace-nowrap sticky left-0 bg-white z-10"
+                        style={{ boxShadow: "1px 0 0 0 rgb(243 244 246)" }}>
+                        <button onClick={() => !r.isGuest && goToPlayer(r.name)}
+                          className={r.isGuest ? "cursor-default" : "hover:underline"}>{text}</button>
+                      </td>
+                    );
+                  }
+                  if (c.key === "team") {
+                    return (
+                      <td key={c.key} className="px-2 py-1.5 text-left">
+                        <span className="px-1.5 py-0.5 rounded font-bold" style={{ backgroundColor: TEAM_COLORS[r.team] || "#374151", color: textOnTeam(r.team) }}>{r.team}</span>
+                      </td>
+                    );
+                  }
+                  const cls = c.band
+                    ? scoutShootClass(raw, c.att(r), c.band)
+                    : (c.att && c.att(r) < SCOUT_ATT_GATE ? "text-gray-300" : "text-gray-700");
+                  return (
+                    <td key={c.key}
+                      className={`px-2 py-1.5 tabular-nums whitespace-nowrap ${c.align === "left" ? "text-left" : "text-center"} ${cls}`}>
+                      {text}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+            {shown.length === 0 && (
+              <tr><td colSpan={COLS.length} className="px-3 py-6 text-center text-[13px] text-gray-500">No season matches these filters.</td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      {filtered.length > shown.length && (
+        <button onClick={() => setLimit(l => l + 100)} className="mt-3 px-3 py-2 rounded-xl text-[13px] font-bold bg-gray-100 text-gray-600 hover:bg-gray-200">
+          Show 100 more
+        </button>
+      )}
+
+      <p className="text-[13px] text-gray-500 mt-3">
+        Age, AI Score, AI rank and award come from the season record, which is always computed over all counted games,
+        so those four columns stay put when the game scope changes. 3P% and FT% shade on the same bands as Season Stats
+        and gray out under {SCOUT_ATT_GATE} attempts. TM PTS% is the player's share of his team's points in the games on screen.
+      </p>
+    </div>
+  );
 }
 
 // Labelled on/off switch for the scouting filters. The hint sits beside the
