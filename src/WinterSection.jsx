@@ -34,7 +34,7 @@ import {
 } from "./features/surveys";
 
 const SLUG = "winter-2027";
-const TITLE = "Tournament Interest Form";
+const TITLE = "2027 Winter Tournament Interest Form";
 const POS = { dates: 0, team: 1, name: 2, email: 3, comments: 4 };
 const MIN_DATES = 3;
 

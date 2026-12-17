@@ -14,12 +14,12 @@ import path from 'node:path';
 const SITE = 'https://pcaleague.com';
 const SHARE_PAGES = {
   winter: {
-    title: 'PCAL Tournament Interest Form',
+    title: 'PCAL 2027 Winter Tournament Interest Form',
     description: 'Choose at least three dates that work for you.',
     image: '/og-winter.png',
   },
   winterresults: {
-    title: 'PCAL Tournament Interest Form: Answers',
+    title: 'PCAL 2027 Winter Tournament Interest Form: Answers',
     description: 'Who can make each date. Commissioner login.',
     image: '/og-winterresults.png',
   },

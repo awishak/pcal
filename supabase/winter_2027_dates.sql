@@ -36,7 +36,7 @@ begin
     rate_limit_per_hour, require_auth, restrict_to_voters, created_by
   ) values (
     'winter-2027',
-    'Tournament Interest Form',
+    '2027 Winter Tournament Interest Form',
     'Based on last year''s successful tourney, we''ll be doing a drafted tourney. But first we need to find the best date.',
     'open',
     true,     -- no account attached; the name is a question on the form
