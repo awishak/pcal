@@ -38,6 +38,26 @@ const TITLE = "Tournament Interest Form";
 const POS = { dates: 0, team: 1, name: 2, email: 3, comments: 4 };
 const MIN_DATES = 3;
 
+// The form wears the league's navy and gold, the same card the link preview
+// shows, so the page somebody lands on looks like the picture they tapped.
+const NAVY = "#1b4585";
+const INK = "#12305f";
+const GOLD = "#f4c430";
+
+function Hero({ intro }) {
+  return (
+    <div className="rounded-3xl px-5 py-6" style={{ background: NAVY }}>
+      <div className="flex items-center gap-3">
+        <img src="/apple-touch-icon.png" alt="" width="52" height="52"
+          className="rounded-xl" style={{ border: `2px solid ${GOLD}` }} />
+        <span className="text-[20px] font-black tracking-wide" style={{ color: GOLD }}>PCAL</span>
+      </div>
+      <h2 className="mt-4 text-[34px] font-black leading-none text-white">{TITLE}</h2>
+      {intro && <p className="mt-3 text-[17px] leading-relaxed text-white">{intro}</p>}
+    </div>
+  );
+}
+
 const rosterLabel = (p) => `${p.name} (${p.team})`;
 
 export default function WinterSection({ view = "form", players = [] }) {
@@ -97,8 +117,8 @@ function FormPage({ players }) {
 
 function Shell({ children }) {
   return (
-    <div className="px-4 pb-24 pt-2">
-      <h2 className="text-xl font-black text-gray-900">{TITLE}</h2>
+    <div className="pb-24 pt-1">
+      <Hero />
       <div className="mt-3">{children}</div>
     </div>
   );
@@ -106,7 +126,7 @@ function Shell({ children }) {
 
 function Card({ children, bad = false, id }) {
   return (
-    <div id={id} className={`rounded-2xl border p-4 mb-3 ${bad ? "border-red-400" : "border-gray-100"}`}>
+    <div id={id} className={`rounded-3xl border-2 bg-white p-4 mb-3 ${bad ? "border-red-500" : "border-gray-200"}`}>
       {children}
     </div>
   );
@@ -192,37 +212,38 @@ function Form({ survey, players, respondentKey, onDone }) {
   const inputCls = "mt-2 w-full rounded-xl border border-gray-300 bg-white px-3 py-3 text-[16px] text-gray-900 outline-none focus:border-gray-900";
 
   return (
-    <div className="px-4 pb-24 pt-2">
-      <h2 className="text-xl font-black text-gray-900">{TITLE}</h2>
-      {survey.description && (
-        <p className="text-[17px] text-gray-900 leading-relaxed mt-2">{survey.description}</p>
-      )}
+    <div className="pb-24 pt-1">
+      <Hero intro={survey.description} />
 
-      <div className="mt-4">
-        <Card id="wq-dates" bad={!!problems.dates}>
-          <h3 className="text-[17px] font-black text-gray-900">{qDates.prompt}</h3>
-          <div className="mt-3 grid grid-cols-2 gap-2">
-            {qDates.options.map(o => {
+      <div className="mt-3">
+        <div id="wq-dates" className="rounded-3xl px-4 py-5 mb-3" style={{ background: NAVY }}>
+          <h3 className="text-[22px] font-black leading-tight text-white">{qDates.prompt}</h3>
+          <div className="mt-4 grid grid-cols-2 gap-2.5">
+            {qDates.options.map((o, i) => {
               const on = dates.includes(o.id);
+              const lone = i === qDates.options.length - 1 && qDates.options.length % 2 === 1;
               const d = splitDate(o.label);
               return (
                 <button key={o.id} type="button" aria-pressed={on} onClick={() => toggleDate(o.id)}
-                  className={`rounded-2xl border px-3 py-3 text-left transition active:opacity-60 ${
-                    on ? "border-gray-900 bg-gray-900" : "border-gray-300 bg-white"}`}>
-                  <span className={`block text-[13px] font-bold uppercase tracking-wide ${on ? "text-gray-200" : "text-gray-700"}`}>
-                    {d.day}
-                  </span>
-                  <span className={`block text-[20px] font-black leading-tight ${on ? "text-white" : "text-gray-900"}`}>
-                    {d.rest}
-                  </span>
+                  className={`relative rounded-2xl px-3 py-3.5 text-center transition active:opacity-70 ${lone ? "col-span-2" : ""}`}
+                  style={{ background: on ? GOLD : "#ffffff", color: INK,
+                    boxShadow: on ? "0 0 0 3px #ffffff inset" : "none" }}>
+                  <span className="block text-[15px] font-bold uppercase tracking-wider">{d.day}</span>
+                  <span className="block text-[26px] font-black leading-tight">{d.rest}</span>
+                  {on && (
+                    <span aria-hidden="true" className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full text-[15px] font-black text-white"
+                      style={{ background: INK }}>&#10003;</span>
+                  )}
                 </button>
               );
             })}
           </div>
-          <p className={`mt-3 text-[15px] font-bold ${problems.dates ? "text-red-700" : "text-gray-900"}`}>
-            {problems.dates || `${dates.length} chosen`}
+          <p className="mt-4 text-[17px] font-black" style={{ color: problems.dates ? "#ffffff" : GOLD }}>
+            {problems.dates
+              ? <span className="rounded-lg bg-red-700 px-2 py-1">{problems.dates}</span>
+              : `${dates.length} chosen`}
           </p>
-        </Card>
+        </div>
 
         <Card id="wq-team" bad={!!problems.team}>
           <h3 className="text-[17px] font-black text-gray-900">{qTeam.prompt}</h3>
@@ -234,7 +255,8 @@ function Form({ survey, players, respondentKey, onDone }) {
                 <button key={o.id} type="button" aria-pressed={on} onClick={() => setTeam(on ? "" : o.id)}
                   className={`rounded-2xl border px-3 py-3 text-left text-[15px] font-bold transition active:opacity-60 ${
                     last ? "col-span-2" : ""} ${
-                    on ? "border-gray-900 bg-gray-900 text-white" : "border-gray-300 bg-white text-gray-900"}`}>
+                    on ? "text-white" : "border-gray-300 bg-white text-gray-900"}`}
+                  style={on ? { background: NAVY, borderColor: NAVY } : undefined}>
                   {o.label}
                 </button>
               );
@@ -246,9 +268,9 @@ function Form({ survey, players, respondentKey, onDone }) {
         <Card id="wq-name" bad={!!problems.name}>
           <label htmlFor="w-name" className="block text-[17px] font-black text-gray-900">{qName.prompt}</label>
           {picked ? (
-            <div className="mt-2 flex items-center gap-2 rounded-xl border border-gray-900 bg-gray-900 px-3 py-3">
+            <div className="mt-2 flex items-center gap-2 rounded-xl px-3 py-3" style={{ background: NAVY }}>
               <span className="text-[17px] font-black text-white">{picked.name}</span>
-              <span className="text-[15px] font-bold text-gray-200">{picked.team} {picked.year}</span>
+              <span className="text-[15px] font-bold" style={{ color: GOLD }}>{picked.team} {picked.year}</span>
               <button type="button" onClick={() => { setPicked(null); setName(""); }}
                 className="ml-auto rounded-lg border border-white px-3 py-1.5 text-[15px] font-bold text-white active:opacity-60">
                 Change
@@ -306,7 +328,8 @@ function Form({ survey, players, respondentKey, onDone }) {
       {err && <p className="mb-3 text-[15px] font-bold text-red-700">{err}</p>}
 
       <button onClick={submit} disabled={busy}
-        className="w-full rounded-2xl bg-gray-900 px-4 py-4 text-[17px] font-black text-white active:opacity-60 disabled:opacity-40">
+        className="w-full rounded-2xl px-4 py-4 text-[20px] font-black text-white active:opacity-60 disabled:opacity-40"
+        style={{ background: NAVY }}>
         {busy ? "Sending..." : "Send my dates"}
       </button>
       <p className="mt-4 text-center text-[15px] text-gray-900">
