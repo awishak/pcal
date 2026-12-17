@@ -347,6 +347,7 @@ function ResultsPage({ players }) {
   const [err, setErr] = useState("");
   const [showLogin, setShowLogin] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copiedPlayers, setCopiedPlayers] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -451,6 +452,16 @@ function ResultsPage({ players }) {
   });
   const best = Math.max(0, ...dateRows.map(d => d.who.length));
 
+  // The season before the tournament: the newest year anyone has on record.
+  const lastYear = players.reduce((m, x) => Math.max(m, x.year), 0);
+  const lastPlayers = players.filter(x => x.year === lastYear).map(x => x.name).sort((x, y) => x.localeCompare(y));
+  const copyPlayers = async () => {
+    try {
+      await navigator.clipboard.writeText(lastPlayers.join(", "));
+      setCopiedPlayers(true); setTimeout(() => setCopiedPlayers(false), 2000);
+    } catch { setCopiedPlayers(false); }
+  };
+
   const copyCsv = async () => {
     try {
       await navigator.clipboard.writeText(toCsv(data));
@@ -511,6 +522,17 @@ function ResultsPage({ players }) {
           </tbody>
         </table>
       </div>
+
+      <h3 className="mt-6 text-[17px] font-black text-gray-900">{lastYear} league players</h3>
+      <p className="mt-1 text-[15px] text-gray-900">
+        Everyone with a game in the {lastYear} season, {lastPlayers.length} players, in alphabetical order by first name.
+      </p>
+      <div className="mt-2">
+        <button className={btn} onClick={copyPlayers}>{copiedPlayers ? "Copied" : "Copy the list"}</button>
+      </div>
+      <p className="mt-2 rounded-2xl border border-gray-100 p-4 text-[15px] leading-relaxed text-gray-900 select-all">
+        {lastPlayers.join(", ")}
+      </p>
 
       <h3 className="mt-6 text-[17px] font-black text-gray-900">Every answer</h3>
       <div className="mt-2 overflow-x-auto rounded-2xl border border-gray-100">
