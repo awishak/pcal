@@ -18,6 +18,7 @@ import {
 } from "./supabase.js";
 import LiveSection, { periodWords } from "./LiveSection.jsx";
 import AwardsSection from "./AwardsSection.jsx";
+import WinterSection from "./WinterSection.jsx";
 import { PLAYER_MERGE } from "./playerNames.js";
 // App keeps its own TEAM_COLORS (see below); only the contrast helper is shared.
 import { textOnTeam } from "./teamColors.js";
@@ -2078,16 +2079,34 @@ function WatchPage({ streams = [], isAdmin = false, setStreams, onOpenGame }) {
 // awards and awardsvoters are deliberately absent from NAV_ITEMS. The ballot
 // is an unlisted link sent to the 30 eligible voters; the voter list is
 // public but has no reason to occupy a nav slot.
-const SECTION_SEG = { home: "", stats: "stats", schedule: "schedule", live: "games", teams: "teams", register: "register", watch: "live", awards: "awards", awardsvoters: "awardsvoters", awardsresults: "awardsresults" };
+const SECTION_SEG = { home: "", stats: "stats", schedule: "schedule", live: "games", teams: "teams", register: "register", watch: "live", awards: "awards", awardsvoters: "awardsvoters", awardsresults: "awardsresults", winter: "winter", winterresults: "winterresults" };
 // SEG_SECTION is inbound only, so an extra key here is an entry point rather
 // than a second address: stateToPath still builds the canonical path from
 // SECTION_SEG, and the history effect rewrites the bar to /awardsresults.
 // "awardresults" is the spelling people actually type.
-const SEG_SECTION = { stats: "stats", schedule: "schedule", games: "live", teams: "teams", register: "register", live: "watch", awards: "awards", awardsvoters: "awardsvoters", awardsresults: "awardsresults", awardresults: "awardsresults" };
-const SECTION_DEFAULT_TAB = { home: "home", stats: "stats_home", schedule: "schedule", live: "live", teams: "teams", register: "register", watch: "watch", awards: "awards_ballot", awardsvoters: "awards_voters", awardsresults: "awards_results" };
+const SEG_SECTION = { stats: "stats", schedule: "schedule", games: "live", teams: "teams", register: "register", live: "watch", awards: "awards", awardsvoters: "awardsvoters", awardsresults: "awardsresults", awardresults: "awardsresults", winter: "winter", winterresults: "winterresults" };
+const SECTION_DEFAULT_TAB = { home: "home", stats: "stats_home", schedule: "schedule", live: "live", teams: "teams", register: "register", watch: "watch", awards: "awards_ballot", awardsvoters: "awards_voters", awardsresults: "awards_results", winter: "winter_form", winterresults: "winter_results" };
 
 function playerSlug(name) {
   return String(name).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+}
+// Everyone who has a season on record, latest team first, for the name picker
+// on the tournament interest form. Guests are left out: a pooled guest row is
+// not a person. Rebuilt only when DATA is replaced.
+let _formRoster = { src: null, list: [] };
+function formRoster() {
+  if (_formRoster.src === DATA) return _formRoster.list;
+  const latest = {};
+  DATA.forEach(d => {
+    if (!d.player || /Guest$/i.test(d.player) || /^GUEST\b/i.test(d.player)) return;
+    const cur = latest[d.player];
+    if (!cur || d.year > cur.year) latest[d.player] = { year: d.year, team: d.team };
+  });
+  const list = Object.keys(latest).map(p => ({
+    name: formatName(p), team: latest[p].team, year: latest[p].year, slug: playerSlug(p),
+  })).sort((a, b) => b.year - a.year || a.name.localeCompare(b.name));
+  _formRoster = { src: DATA, list };
+  return list;
 }
 function resolvePlayerSlug(slug) {
   for (const d of DATA) { if (playerSlug(d.player) === slug) return d.player; }
@@ -3520,7 +3539,7 @@ function AppInner() {
       </div>
 
       {/* Content area */}
-      <div className={`${tab === "scouting" || tab === "playerseason" || tab === "similarity" ? "max-w-6xl" : "max-w-lg"} mx-auto px-4 py-4`}>
+      <div className={`${tab === "scouting" || tab === "playerseason" || tab === "similarity" || tab === "winter_results" ? "max-w-6xl" : "max-w-lg"} mx-auto px-4 py-4`}>
 
         {announcement && (
           <div className="mb-3 rounded-2xl bg-amber-50 border border-amber-200 p-3">
@@ -3690,6 +3709,8 @@ function AppInner() {
         {tab === "awards_ballot" && <AwardsSection view="ballot" />}
         {tab === "awards_voters" && <AwardsSection view="voters" />}
         {tab === "awards_results" && <AwardsSection view="results" />}
+        {tab === "winter_form" && <WinterSection view="form" players={formRoster()} />}
+        {tab === "winter_results" && <WinterSection view="results" players={formRoster()} />}
         {tab === "rules" && (
           <RulesView />
         )}

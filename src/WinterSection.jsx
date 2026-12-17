@@ -1,0 +1,525 @@
+// 2027 winter tournament date availability.
+//
+// The form lives at /winter (unlisted, the link gets sent around) and the
+// commissioner's view of the answers at /winterresults.
+//
+// Storage is the surveys feature, slug winter-2027, created by
+// supabase/winter_2027_dates.sql. Questions are found by position, which is
+// the only thing that file and this one have to agree on:
+//   0 dates (multi, at least 3)   1 summer team (single)
+//   2 name (text)                 3 email (text)
+//   4 comments (text, optional)
+//
+// The name is picked from the league rosters (players prop, built from season
+// data in App.jsx) and saved as "Mark Shacker (SJO)", the same shape the awards
+// ballot uses. Someone who has never played types a name instead, and it is
+// saved bare. The results page matches the saved label back to the roster to
+// link the player page. Email is always typed.
+//
+// No login to answer. One answer per device, enforced by survey_submit.
+// The results page reads survey_export, which the database only returns to
+// the survey's owner, so hiding the page is not what keeps answers private.
+
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { supabase } from "./supabase";
+import { LoginModal } from "./LiveSection";
+import {
+  fetchSurvey,
+  hasResponded,
+  submitResponse,
+  exportSurvey,
+  getRespondentKey,
+  toCsv,
+  downloadCsv,
+} from "./features/surveys";
+
+const SLUG = "winter-2027";
+const TITLE = "Tournament Interest Form";
+const POS = { dates: 0, team: 1, name: 2, email: 3, comments: 4 };
+const MIN_DATES = 3;
+
+const rosterLabel = (p) => `${p.name} (${p.team})`;
+
+export default function WinterSection({ view = "form", players = [] }) {
+  return view === "results" ? <ResultsPage players={players} /> : <FormPage players={players} />;
+}
+
+// ------------------------------------------------------------------- form
+
+function FormPage({ players }) {
+  const [survey, setSurvey] = useState(null);
+  const [key, setKey] = useState("");
+  const [answered, setAnswered] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState("");
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const k = await getRespondentKey(SLUG);
+        const [s, done] = await Promise.all([
+          fetchSurvey(supabase, SLUG),
+          hasResponded(supabase, SLUG, k).catch(() => false),
+        ]);
+        if (!alive) return;
+        setKey(k); setSurvey(s); setAnswered(!!done);
+      } catch (e) {
+        if (alive) setErr(e.message || "Could not load the form.");
+      }
+      if (alive) setLoading(false);
+    })();
+    return () => { alive = false; };
+  }, []);
+
+  if (loading) return <Shell><p className="text-[15px] text-gray-700">Loading...</p></Shell>;
+  if (err) return <Shell><p className="text-[15px] font-bold text-red-700">{err}</p></Shell>;
+  if (!survey) {
+    return <Shell><Card><p className="text-[15px] text-gray-900">This form is not open yet.</p></Card></Shell>;
+  }
+  if (answered) {
+    return (
+      <Shell>
+        <Card>
+          <p className="text-[17px] font-black text-gray-900">Your dates are in.</p>
+          <p className="text-[15px] text-gray-900 leading-relaxed mt-1">
+            Thanks. We will announce the date once we have heard from everyone.
+          </p>
+        </Card>
+      </Shell>
+    );
+  }
+  if (!survey.accepting) {
+    return <Shell><Card><p className="text-[15px] text-gray-900">This form is closed.</p></Card></Shell>;
+  }
+  return <Form survey={survey} players={players} respondentKey={key} onDone={() => setAnswered(true)} />;
+}
+
+function Shell({ children }) {
+  return (
+    <div className="px-4 pb-24 pt-2">
+      <h2 className="text-xl font-black text-gray-900">{TITLE}</h2>
+      <div className="mt-3">{children}</div>
+    </div>
+  );
+}
+
+function Card({ children, bad = false, id }) {
+  return (
+    <div id={id} className={`rounded-2xl border p-4 mb-3 ${bad ? "border-red-400" : "border-gray-100"}`}>
+      {children}
+    </div>
+  );
+}
+
+// "Sun Jan 10" becomes a weekday line over a month and day line.
+function splitDate(label) {
+  const parts = String(label || "").trim().split(/\s+/);
+  return { day: parts[0] || "", rest: parts.slice(1).join(" ") };
+}
+
+function Form({ survey, players, respondentKey, onDone }) {
+  const byPos = useMemo(() => {
+    const m = {};
+    survey.questions.forEach(q => { m[q.position] = q; });
+    return m;
+  }, [survey]);
+  const qDates = byPos[POS.dates], qTeam = byPos[POS.team], qName = byPos[POS.name];
+  const qEmail = byPos[POS.email], qComments = byPos[POS.comments];
+
+  const [dates, setDates] = useState([]);
+  const [team, setTeam] = useState("");
+  const [name, setName] = useState("");
+  const [picked, setPicked] = useState(null);       // a roster entry
+  const [notListed, setNotListed] = useState(false);
+  const [email, setEmail] = useState("");
+  const [comments, setComments] = useState("");
+  const [problems, setProblems] = useState({});
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  // Every typed word has to start some word of the name, so "mar sh" finds
+  // Mark Shacker and "shack" does too.
+  const matches = useMemo(() => {
+    const words = name.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (picked || notListed || !words.length || name.trim().length < 2) return [];
+    return players.filter(p => {
+      const parts = p.name.toLowerCase().split(/\s+/);
+      return words.every(w => parts.some(x => x.startsWith(w)));
+    }).slice(0, 8);
+  }, [name, picked, notListed, players]);
+
+  if (!qDates || !qTeam || !qName) {
+    return <Shell><p className="text-[15px] font-bold text-red-700">The form is not set up yet.</p></Shell>;
+  }
+
+  const toggleDate = (id) =>
+    setDates(d => d.includes(id) ? d.filter(x => x !== id) : [...d, id]);
+
+  const submit = async () => {
+    const found = {};
+    if (dates.length < MIN_DATES) found.dates = `Choose at least ${MIN_DATES} dates.`;
+    if (!team) found.team = "Choose one.";
+    if (!picked && !name.trim()) found.name = "Please add your name.";
+    else if (!picked && !notListed && players.length) found.name = "Tap your name in the list, or tap I am not on the list.";
+    if (!email.trim()) found.email = "Please add your email address.";
+    else if (!email.includes("@")) found.email = "That does not look like an email address.";
+    setProblems(found);
+    const first = ["dates", "team", "name", "email"].find(k => found[k]);
+    if (first) {
+      const el = document.getElementById("wq-" + first);
+      if (el && el.scrollIntoView) el.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+    setBusy(true); setErr("");
+    const answers = [
+      { question_id: qDates.id, option_ids: dates },
+      { question_id: qTeam.id, option_ids: [team] },
+      { question_id: qName.id, text_value: picked ? rosterLabel(picked) : name.trim() },
+    ];
+    if (qEmail) answers.push({ question_id: qEmail.id, text_value: email.trim() });
+    if (qComments && comments.trim()) answers.push({ question_id: qComments.id, text_value: comments.trim() });
+    try {
+      await submitResponse(supabase, SLUG, respondentKey, answers);
+      onDone();
+    } catch (e) {
+      if (e && e.code === "already_responded") { onDone(); return; }
+      setErr(e.message || "Something went wrong. Your answer was not recorded.");
+      setBusy(false);
+    }
+  };
+
+  const inputCls = "mt-2 w-full rounded-xl border border-gray-300 bg-white px-3 py-3 text-[16px] text-gray-900 outline-none focus:border-gray-900";
+
+  return (
+    <div className="px-4 pb-24 pt-2">
+      <h2 className="text-xl font-black text-gray-900">{TITLE}</h2>
+      {survey.description && (
+        <p className="text-[17px] text-gray-900 leading-relaxed mt-2">{survey.description}</p>
+      )}
+
+      <div className="mt-4">
+        <Card id="wq-dates" bad={!!problems.dates}>
+          <h3 className="text-[17px] font-black text-gray-900">{qDates.prompt}</h3>
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            {qDates.options.map(o => {
+              const on = dates.includes(o.id);
+              const d = splitDate(o.label);
+              return (
+                <button key={o.id} type="button" aria-pressed={on} onClick={() => toggleDate(o.id)}
+                  className={`rounded-2xl border px-3 py-3 text-left transition active:opacity-60 ${
+                    on ? "border-gray-900 bg-gray-900" : "border-gray-300 bg-white"}`}>
+                  <span className={`block text-[13px] font-bold uppercase tracking-wide ${on ? "text-gray-200" : "text-gray-700"}`}>
+                    {d.day}
+                  </span>
+                  <span className={`block text-[20px] font-black leading-tight ${on ? "text-white" : "text-gray-900"}`}>
+                    {d.rest}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <p className={`mt-3 text-[15px] font-bold ${problems.dates ? "text-red-700" : "text-gray-900"}`}>
+            {problems.dates || `${dates.length} chosen`}
+          </p>
+        </Card>
+
+        <Card id="wq-team" bad={!!problems.team}>
+          <h3 className="text-[17px] font-black text-gray-900">{qTeam.prompt}</h3>
+          <div className="mt-3 grid grid-cols-2 gap-2">
+            {qTeam.options.map((o, i) => {
+              const on = team === o.id;
+              const last = i === qTeam.options.length - 1 && qTeam.options.length % 2 === 1;
+              return (
+                <button key={o.id} type="button" aria-pressed={on} onClick={() => setTeam(on ? "" : o.id)}
+                  className={`rounded-2xl border px-3 py-3 text-left text-[15px] font-bold transition active:opacity-60 ${
+                    last ? "col-span-2" : ""} ${
+                    on ? "border-gray-900 bg-gray-900 text-white" : "border-gray-300 bg-white text-gray-900"}`}>
+                  {o.label}
+                </button>
+              );
+            })}
+          </div>
+          {problems.team && <p className="mt-3 text-[15px] font-bold text-red-700">{problems.team}</p>}
+        </Card>
+
+        <Card id="wq-name" bad={!!problems.name}>
+          <label htmlFor="w-name" className="block text-[17px] font-black text-gray-900">{qName.prompt}</label>
+          {picked ? (
+            <div className="mt-2 flex items-center gap-2 rounded-xl border border-gray-900 bg-gray-900 px-3 py-3">
+              <span className="text-[17px] font-black text-white">{picked.name}</span>
+              <span className="text-[15px] font-bold text-gray-200">{picked.team} {picked.year}</span>
+              <button type="button" onClick={() => { setPicked(null); setName(""); }}
+                className="ml-auto rounded-lg border border-white px-3 py-1.5 text-[15px] font-bold text-white active:opacity-60">
+                Change
+              </button>
+            </div>
+          ) : (
+            <>
+              <input id="w-name" type="text" autoComplete="off" value={name}
+                placeholder="Start typing your name"
+                onChange={e => { setName(e.target.value); setNotListed(false); }} className={inputCls} />
+              {matches.length > 0 && (
+                <div className="mt-2 space-y-1.5">
+                  {matches.map(p => (
+                    <button key={p.slug} type="button" onClick={() => { setPicked(p); setProblems(x => ({ ...x, name: "" })); }}
+                      className="flex w-full items-baseline gap-2 rounded-xl border border-gray-300 bg-white px-3 py-3 text-left active:opacity-60">
+                      <span className="text-[17px] font-bold text-gray-900">{p.name}</span>
+                      <span className="text-[15px] text-gray-700">{p.team} {p.year}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {name.trim().length >= 2 && players.length > 0 && (
+                notListed ? (
+                  <p className="mt-2 text-[15px] text-gray-900">We will use the name as you typed it.</p>
+                ) : (
+                  <button type="button" onClick={() => { setNotListed(true); setProblems(x => ({ ...x, name: "" })); }}
+                    className="mt-2 w-full rounded-xl border border-gray-300 bg-white px-3 py-3 text-left text-[15px] font-bold text-gray-900 active:opacity-60">
+                    I am not on the list
+                  </button>
+                )
+              )}
+            </>
+          )}
+          {problems.name && <p className="mt-2 text-[15px] font-bold text-red-700">{problems.name}</p>}
+        </Card>
+
+        {qEmail && (
+          <Card id="wq-email" bad={!!problems.email}>
+            <label htmlFor="w-email" className="block text-[17px] font-black text-gray-900">{qEmail.prompt}</label>
+            <input id="w-email" type="email" autoComplete="email" inputMode="email" value={email}
+              onChange={e => setEmail(e.target.value)} className={inputCls} />
+            {problems.email && <p className="mt-2 text-[15px] font-bold text-red-700">{problems.email}</p>}
+          </Card>
+        )}
+
+        {qComments && (
+          <Card>
+            <label htmlFor="w-comments" className="block text-[17px] font-black text-gray-900">{qComments.prompt}</label>
+            <textarea id="w-comments" rows={3} value={comments}
+              onChange={e => setComments(e.target.value)} className={inputCls} />
+          </Card>
+        )}
+      </div>
+
+      {err && <p className="mb-3 text-[15px] font-bold text-red-700">{err}</p>}
+
+      <button onClick={submit} disabled={busy}
+        className="w-full rounded-2xl bg-gray-900 px-4 py-4 text-[17px] font-black text-white active:opacity-60 disabled:opacity-40">
+        {busy ? "Sending..." : "Send my dates"}
+      </button>
+      <p className="mt-4 text-center text-[15px] text-gray-900">
+        Contact Marios Tawdros or Andrew Sharkawy with questions.
+      </p>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- results
+
+function ResultsPage({ players }) {
+  const [session, setSession] = useState(undefined);
+  const [data, setData] = useState(null);
+  const [err, setErr] = useState("");
+  const [showLogin, setShowLogin] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    supabase.auth.getSession().then(({ data: d }) => {
+      if (alive) setSession(d && d.session ? d.session : null);
+    });
+    const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => { if (alive) setSession(s || null); });
+    return () => { alive = false; if (sub && sub.subscription) sub.subscription.unsubscribe(); };
+  }, []);
+
+  const load = useCallback(() => {
+    setErr(""); setData(null);
+    exportSurvey(supabase, SLUG)
+      .then(setData)
+      .catch(e => setErr(e.message || "Could not load the answers."));
+  }, []);
+
+  useEffect(() => { if (session) load(); }, [session, load]);
+
+  const view = useMemo(() => {
+    if (!data) return null;
+    const q = {};
+    data.questions.forEach(x => { q[x.position] = x.id; });
+    const rows = data.responses.map(r => {
+      const a = r.answers || {};
+      const text = (pos) => (a[q[pos]] && a[q[pos]].text) || "";
+      const labels = (pos) => (a[q[pos]] && a[q[pos]].labels) || [];
+      return {
+        id: r.id, at: r.created_at, name: text(POS.name), email: text(POS.email),
+        comments: text(POS.comments), team: labels(POS.team)[0] || "", dates: labels(POS.dates),
+      };
+    });
+    const count = (list) => {
+      const m = {};
+      list.forEach(k => { m[k] = (m[k] || 0) + 1; });
+      return m;
+    };
+    return { rows, teamCount: count(rows.map(r => r.team).filter(Boolean)) };
+  }, [data]);
+
+  // Dates in the order they sit on the form, which survey_export does not
+  // carry, so read it from the survey itself.
+  const [dateOrder, setDateOrder] = useState([]);
+  useEffect(() => {
+    let alive = true;
+    fetchSurvey(supabase, SLUG).then(s => {
+      if (!alive || !s) return;
+      const dq = s.questions.find(x => x.position === POS.dates);
+      if (dq) setDateOrder(dq.options.map(o => o.label));
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
+
+  const byLabel = useMemo(() => {
+    const m = {};
+    players.forEach(p => { m[rosterLabel(p)] = p; });
+    return m;
+  }, [players]);
+
+  const th = "px-3 py-2 text-left text-[15px] font-black text-gray-900 whitespace-nowrap";
+  const td = "px-3 py-2 text-[15px] text-gray-900 align-top";
+  const btn = "rounded-xl border border-gray-900 bg-white px-4 py-2.5 text-[15px] font-bold text-gray-900 active:opacity-60";
+
+  if (session === undefined) {
+    return <Shell><p className="text-[15px] text-gray-700">Loading...</p></Shell>;
+  }
+  if (!session) {
+    return (
+      <Shell>
+        <Card>
+          <p className="text-[15px] text-gray-900 mb-3">The answers are for the commissioner. Log in to see them.</p>
+          <button onClick={() => setShowLogin(true)}
+            className="w-full rounded-2xl bg-gray-900 px-4 py-3 text-[15px] font-black text-white active:opacity-60">
+            Log in
+          </button>
+        </Card>
+        {showLogin && (
+          <LoginModal emailTitle="Log in" onClose={() => setShowLogin(false)}
+            onLogin={() => setShowLogin(false)} />
+        )}
+      </Shell>
+    );
+  }
+  if (err) {
+    return (
+      <Shell>
+        <Card>
+          <p className="text-[15px] font-bold text-red-700">{err}</p>
+          <p className="text-[15px] text-gray-900 mt-2">
+            Logged in as {session.user ? session.user.email : "someone"}. Only the commissioner's login can open this.
+          </p>
+        </Card>
+      </Shell>
+    );
+  }
+  if (!view) return <Shell><p className="text-[15px] text-gray-700">Loading...</p></Shell>;
+
+  const dateRows = (dateOrder.length ? dateOrder
+    : [...new Set(view.rows.flatMap(r => r.dates))]).map(label => {
+    const who = view.rows.filter(r => r.dates.includes(label)).map(r => r.name || "(no name)");
+    return { label, who };
+  });
+  const best = Math.max(0, ...dateRows.map(d => d.who.length));
+
+  const copyCsv = async () => {
+    try {
+      await navigator.clipboard.writeText(toCsv(data));
+      setCopied(true); setTimeout(() => setCopied(false), 2000);
+    } catch { setCopied(false); }
+  };
+
+  return (
+    <div className="pb-24 pt-2">
+      <h2 className="text-xl font-black text-gray-900">{TITLE}: dates</h2>
+      <p className="text-[17px] text-gray-900 mt-1">
+        {view.rows.length} {view.rows.length === 1 ? "person has" : "people have"} answered.
+      </p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button className={btn} onClick={load}>Refresh</button>
+        <button className={btn} onClick={copyCsv}>{copied ? "Copied" : "Copy as CSV"}</button>
+        <button className={btn} onClick={() => downloadCsv(data)}>Download CSV</button>
+        <a className={btn} href="/winter">Open the form</a>
+      </div>
+
+      <h3 className="mt-6 text-[17px] font-black text-gray-900">Who can make each date</h3>
+      <div className="mt-2 overflow-x-auto rounded-2xl border border-gray-100">
+        <table className="w-full border-collapse">
+          <thead><tr className="border-b border-gray-200">
+            <th className={th}>Date</th><th className={th}>Can make it</th><th className={th}>Who</th>
+          </tr></thead>
+          <tbody>
+            {dateRows.map(d => (
+              <tr key={d.label} className="border-b border-gray-100 last:border-0">
+                <td className={`${td} whitespace-nowrap font-bold`}>{d.label}</td>
+                <td className={`${td} whitespace-nowrap`}>
+                  <span className="inline-flex items-center gap-2">
+                    <span className="inline-block h-3 rounded-full bg-gray-900"
+                      style={{ width: `${best ? Math.max(4, (d.who.length / best) * 120) : 4}px` }} />
+                    <span className="font-black">{d.who.length}</span>
+                  </span>
+                </td>
+                <td className={td} style={{ minWidth: 420 }}>{d.who.join(", ")}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <h3 className="mt-6 text-[17px] font-black text-gray-900">Summer team</h3>
+      <div className="mt-2 overflow-x-auto rounded-2xl border border-gray-100">
+        <table className="w-full border-collapse">
+          <thead><tr className="border-b border-gray-200">
+            <th className={th}>Team</th><th className={th}>People</th>
+          </tr></thead>
+          <tbody>
+            {Object.entries(view.teamCount).sort((a, b) => b[1] - a[1]).map(([t, n]) => (
+              <tr key={t} className="border-b border-gray-100 last:border-0">
+                <td className={`${td} whitespace-nowrap`}>{t}</td>
+                <td className={`${td} font-black`}>{n}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <h3 className="mt-6 text-[17px] font-black text-gray-900">Every answer</h3>
+      <div className="mt-2 overflow-x-auto rounded-2xl border border-gray-100">
+        <table className="w-full border-collapse">
+          <thead><tr className="border-b border-gray-200">
+            <th className={th}>Name</th><th className={th}>On the rosters</th><th className={th}>Summer team</th><th className={th}>Dates</th>
+            <th className={th}>Email</th><th className={th}>Comments</th><th className={th}>Sent</th>
+          </tr></thead>
+          <tbody>
+            {view.rows.map(r => (
+              <tr key={r.id} className="border-b border-gray-100 last:border-0">
+                <td className={`${td} whitespace-nowrap font-bold`}>
+                  {byLabel[r.name] ? (
+                    <a href={"/player/" + byLabel[r.name].slug} target="_blank" rel="noopener noreferrer"
+                      className="inline-block rounded-lg border border-gray-900 px-2 py-1 text-gray-900 active:opacity-60">
+                      {r.name}
+                    </a>
+                  ) : r.name}
+                </td>
+                <td className={`${td} whitespace-nowrap`}>{byLabel[r.name] ? "Yes" : "Typed in"}</td>
+                <td className={`${td} whitespace-nowrap`}>{r.team}</td>
+                <td className={`${td} whitespace-nowrap`}>{r.dates.join(", ")}</td>
+                <td className={`${td} whitespace-nowrap`}>{r.email}</td>
+                <td className={td} style={{ minWidth: 240 }}>{r.comments}</td>
+                <td className={`${td} whitespace-nowrap`}>
+                  {new Date(r.at).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
