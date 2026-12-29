@@ -27,6 +27,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "./supabase";
 import { LoginModal } from "./LiveSection";
+import { CHART_TEAM_COLORS } from "./teamColors.js";
 import {
   fetchSurvey,
   hasResponded,
@@ -47,6 +48,68 @@ const MIN_DATES = 3;
 const NAVY = "#1b4585";
 const INK = "#12305f";
 const GOLD = "#f4c430";
+
+// The summer team answers, matched to the team codes the colours are keyed on.
+const TEAM_CODE = { Hayward: "HAY", Modesto: "MOD", Pacific: "PDF", Pleasanton: "PLE", Sacramento: "SAC", "San Jose": "SJO" };
+const teamColor = (label) => CHART_TEAM_COLORS[TEAM_CODE[label]] || "#57534e";
+const teamShort = (label) => TEAM_CODE[label] ? label : "Did not play";
+
+// Photos are stored under the game log's name, last name first ("ISHAK Andrew"),
+// and the form saves first name first, so both are keyed on their words in
+// alphabetical order.
+const photoKey = (name) => String(name || "").toLowerCase().split(/\s+/).filter(Boolean).sort().join(" ");
+const bareName = (label) => String(label || "").replace(/\s*\([A-Z]{2,4}\)\s*$/, "");
+const initials = (name) => bareName(name).split(/\s+/).filter(Boolean).map(w => w[0]).slice(0, 2).join("").toUpperCase();
+
+function Face({ name, url, size = 40 }) {
+  const box = { width: size, height: size };
+  if (url) {
+    return <img src={url} alt="" loading="lazy" className="shrink-0 rounded-full"
+      style={{ ...box, objectFit: "cover", objectPosition: "top center", background: "#dfe6f1" }} />;
+  }
+  return (
+    <span aria-hidden="true" className="flex shrink-0 items-center justify-center rounded-full font-black"
+      style={{ ...box, background: NAVY, color: GOLD, fontSize: Math.round(size * 0.4) }}>
+      {initials(name)}
+    </span>
+  );
+}
+
+// One person: the face and the name joined in one pill. A player on the
+// rosters links to his player page.
+function Person({ label, player, url }) {
+  const cls = "inline-flex items-center gap-2 rounded-full border-2 bg-white py-1 pl-1 pr-3 text-[16px] font-bold";
+  const style = { borderColor: "#c9d5e8", color: INK };
+  const inner = <><Face name={label} url={url} size={36} /><span className="whitespace-nowrap">{bareName(label) || "(no name)"}</span></>;
+  return player
+    ? <a href={"/player/" + player.slug} target="_blank" rel="noopener noreferrer" className={cls + " active:opacity-60"} style={style}>{inner}</a>
+    : <span className={cls} style={style}>{inner}</span>;
+}
+
+// Local only: `npm run dev` and /winterresults?mock shows the results page
+// with made-up answers, so the layout can be checked without a login. The
+// build drops this, since import.meta.env.DEV is false there.
+const MOCK = import.meta.env.DEV && typeof window !== "undefined" && /[?&]mock/.test(window.location.search);
+function mockExport(roster) {
+  const dates = ["Sun Jan 10", "Sat Jan 23", "Sat Jan 30", "Sat Feb 6", "Sun Feb 7", "Sat Feb 20", "Sun Feb 21"];
+  const teams = ["Hayward", "Modesto", "Pacific", "Pleasanton", "Sacramento", "San Jose", "I did not play this last summer."];
+  const responses = [];
+  for (let i = 0; i < 23; i++) {
+    const picks = dates.filter((_, d) => (i * 7 + d * 5) % 11 < 5 + (d === 2 ? 4 : 0));
+    responses.push({
+      id: "r" + i, created_at: new Date(2026, 11, 20 + (i % 9), 9 + (i % 10), i * 7 % 60).toISOString(),
+      answers: {
+        q0: { labels: picks.length >= 3 ? picks : dates.slice(0, 3) },
+        q1: { labels: [teams[i % teams.length]] },
+        q2: { text: i % 7 === 6 || !roster[i * 3] ? "Test Player " + (i + 1) : rosterLabel(roster[i * 3]) },
+        q3: { text: "player" + (i + 1) + "@example.com" },
+        q4: { text: i % 5 === 0 ? "Saturdays are better for me, and earlier in the day if we can." : "" },
+      },
+    });
+  }
+  return { slug: SLUG, title: TITLE, anonymous: true, responses,
+    questions: [0, 1, 2, 3, 4].map(n => ({ id: "q" + n, position: n, prompt: "", type: "text" })) };
+}
 
 function Hero({ intro }) {
   return (
@@ -355,6 +418,7 @@ function ResultsPage({ players }) {
 
   useEffect(() => {
     let alive = true;
+    if (MOCK) { setSession({ user: { email: "mock" } }); return () => { alive = false; }; }
     supabase.auth.getSession().then(({ data: d }) => {
       if (alive) setSession(d && d.session ? d.session : null);
     });
@@ -364,13 +428,14 @@ function ResultsPage({ players }) {
 
   const load = useCallback(() => {
     setErr(""); setData(null);
+    if (MOCK) { setData(mockExport(players)); return; }
     supabase.rpc("winter_2027_export").then(({ data: d, error }) => {
       if (!error && d) { setData(d); return; }
       exportSurvey(supabase, SLUG)
         .then(setData)
         .catch(() => setErr("This login cannot open the answers."));
     });
-  }, []);
+  }, [players]);
 
   useEffect(() => { if (session) load(); }, [session, load]);
 
@@ -408,15 +473,37 @@ function ResultsPage({ players }) {
     return () => { alive = false; };
   }, []);
 
+  const [photos, setPhotos] = useState({});
+  useEffect(() => {
+    let alive = true;
+    supabase.from("player_photos").select("id, image_url").then(({ data: rows }) => {
+      if (!alive || !rows) return;
+      const m = {};
+      rows.forEach(r => { if (r.id && r.image_url) m[photoKey(r.id)] = r.image_url; });
+      setPhotos(m);
+    });
+    return () => { alive = false; };
+  }, []);
+  const photoFor = (label) => photos[photoKey(bareName(label))] || "";
+  const people = (labels) => (
+    <div className="flex flex-wrap gap-2">
+      {labels.map((label, i) => (
+        <Person key={label + i} label={label} player={byLabel[label]} url={photoFor(label)} />
+      ))}
+    </div>
+  );
+
   const byLabel = useMemo(() => {
     const m = {};
     players.forEach(p => { m[rosterLabel(p)] = p; });
     return m;
   }, [players]);
 
-  const th = "px-3 py-2 text-left text-[15px] font-black text-gray-900 whitespace-nowrap";
-  const td = "px-3 py-2 text-[15px] text-gray-900 align-top";
-  const btn = "rounded-xl border border-gray-900 bg-white px-4 py-2.5 text-[15px] font-bold text-gray-900 active:opacity-60";
+  const th = "px-4 py-3 text-left text-[16px] font-black text-white whitespace-nowrap";
+  const td = "px-4 py-3 text-[16px] text-gray-900 align-middle";
+  const btn = "rounded-xl border-2 bg-white px-4 py-2.5 text-[16px] font-bold active:opacity-60";
+  const btnStyle = { borderColor: NAVY, color: INK };
+  const h3 = "mt-8 text-[22px] font-black text-gray-900";
 
   if (session === undefined) {
     return <Shell><p className="text-[15px] text-gray-700">Loading...</p></Shell>;
@@ -454,7 +541,7 @@ function ResultsPage({ players }) {
 
   const dateRows = (dateOrder.length ? dateOrder
     : [...new Set(view.rows.flatMap(r => r.dates))]).map(label => {
-    const who = view.rows.filter(r => r.dates.includes(label)).map(r => r.name || "(no name)");
+    const who = view.rows.filter(r => r.dates.includes(label)).map(r => r.name);
     return { label, who };
   });
   const best = Math.max(0, ...dateRows.map(d => d.who.length));
@@ -476,91 +563,101 @@ function ResultsPage({ players }) {
     } catch { setCopied(false); }
   };
 
+  const total = view.rows.length;
+  const teamRows = Object.entries(view.teamCount).sort((a, b) => b[1] - a[1]).map(([t, n]) => ({
+    label: t, n, who: view.rows.filter(r => r.team === t).map(r => r.name),
+  }));
+  const teamBest = Math.max(0, ...teamRows.map(t => t.n));
+
   return (
-    <div className="pb-24 pt-2">
-      <h2 className="text-xl font-black text-gray-900">{TITLE}: dates</h2>
-      <p className="text-[17px] text-gray-900 mt-1">
-        {view.rows.length} {view.rows.length === 1 ? "person has" : "people have"} answered.
-      </p>
+    <div className="pb-24 pt-1">
+      <Hero intro={`${total} ${total === 1 ? "person has" : "people have"} answered.`} />
       <div className="mt-3 flex flex-wrap gap-2">
-        <button className={btn} onClick={load}>Refresh</button>
-        <button className={btn} onClick={copyCsv}>{copied ? "Copied" : "Copy as CSV"}</button>
-        <button className={btn} onClick={() => downloadCsv(data)}>Download CSV</button>
-        <a className={btn} href="/winter">Open the form</a>
+        <button className={btn} style={btnStyle} onClick={load}>Refresh</button>
+        <button className={btn} style={btnStyle} onClick={copyCsv}>{copied ? "Copied" : "Copy as CSV"}</button>
+        <button className={btn} style={btnStyle} onClick={() => downloadCsv(data)}>Download CSV</button>
+        <a className={btn} style={btnStyle} href="/winter">Open the form</a>
       </div>
 
-      <h3 className="mt-6 text-[17px] font-black text-gray-900">Who can make each date</h3>
-      <div className="mt-2 overflow-x-auto rounded-2xl border border-gray-100">
+      <h3 className={h3}>Who can make each date</h3>
+      <div className="mt-3 grid gap-3 md:grid-cols-2">
+        {dateRows.map(d => {
+          const n = d.who.length;
+          const top = best > 0 && n === best;
+          const parts = splitDate(d.label);
+          return (
+            <div key={d.label} className="rounded-3xl border-2 bg-white p-4"
+              style={{ borderColor: top ? GOLD : "#e5e7eb" }}>
+              <div className="flex items-center gap-4">
+                <div className="shrink-0 rounded-2xl px-3 py-3 text-center"
+                  style={{ background: top ? GOLD : NAVY, color: top ? INK : "#ffffff", minWidth: 116 }}>
+                  <span className="block text-[15px] font-bold uppercase tracking-wider">{parts.day}</span>
+                  <span className="block whitespace-nowrap text-[26px] font-black leading-tight">{parts.rest}</span>
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-[20px] font-black leading-tight text-gray-900">{n} of {total} can make it</p>
+                  <div className="mt-2 h-3 rounded-full" style={{ background: "#dfe6f1" }}>
+                    <div className="h-3 rounded-full" style={{ background: NAVY, width: `${total ? (n / total) * 100 : 0}%` }} />
+                  </div>
+                  {top && <p className="mt-2 text-[16px] font-black" style={{ color: INK }}>Most picked</p>}
+                </div>
+              </div>
+              {n > 0 && <div className="mt-4">{people(d.who)}</div>}
+            </div>
+          );
+        })}
+      </div>
+
+      <h3 className={h3}>Summer team</h3>
+      <div className="mt-3 overflow-x-auto rounded-3xl border-2 border-gray-200 bg-white">
         <table className="w-full border-collapse">
-          <thead><tr className="border-b border-gray-200">
-            <th className={th}>Date</th><th className={th}>Can make it</th><th className={th}>Who</th>
+          <thead><tr style={{ background: NAVY }}>
+            <th className={th}>Team</th><th className={th}>People</th><th className={th}>Who</th>
           </tr></thead>
           <tbody>
-            {dateRows.map(d => (
-              <tr key={d.label} className="border-b border-gray-100 last:border-0">
-                <td className={`${td} whitespace-nowrap font-bold`}>{d.label}</td>
-                <td className={`${td} whitespace-nowrap`}>
+            {teamRows.map(t => (
+              <tr key={t.label} className="border-b border-gray-200 last:border-0">
+                <td className={`${td} whitespace-nowrap font-bold`}>
                   <span className="inline-flex items-center gap-2">
-                    <span className="inline-block h-3 rounded-full bg-gray-900"
-                      style={{ width: `${best ? Math.max(4, (d.who.length / best) * 120) : 4}px` }} />
-                    <span className="font-black">{d.who.length}</span>
+                    <span className="inline-block h-4 w-4 rounded" style={{ background: teamColor(t.label) }} />
+                    {teamShort(t.label)}
                   </span>
                 </td>
-                <td className={td} style={{ minWidth: 420 }}>{d.who.join(", ")}</td>
+                <td className={`${td} whitespace-nowrap`}>
+                  <span className="inline-flex items-center gap-2">
+                    <span className="inline-block h-3 rounded-full"
+                      style={{ background: teamColor(t.label), width: `${teamBest ? Math.max(6, (t.n / teamBest) * 120) : 6}px` }} />
+                    <span className="font-black">{t.n}</span>
+                  </span>
+                </td>
+                <td className={td} style={{ minWidth: 420 }}>{people(t.who)}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
 
-      <h3 className="mt-6 text-[17px] font-black text-gray-900">Summer team</h3>
-      <div className="mt-2 overflow-x-auto rounded-2xl border border-gray-100">
+      <h3 className={h3}>Every answer</h3>
+      <div className="mt-3 overflow-x-auto rounded-3xl border-2 border-gray-200 bg-white">
         <table className="w-full border-collapse">
-          <thead><tr className="border-b border-gray-200">
-            <th className={th}>Team</th><th className={th}>People</th>
-          </tr></thead>
-          <tbody>
-            {Object.entries(view.teamCount).sort((a, b) => b[1] - a[1]).map(([t, n]) => (
-              <tr key={t} className="border-b border-gray-100 last:border-0">
-                <td className={`${td} whitespace-nowrap`}>{t}</td>
-                <td className={`${td} font-black`}>{n}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      <h3 className="mt-6 text-[17px] font-black text-gray-900">{lastYear} league players</h3>
-      <p className="mt-1 text-[15px] text-gray-900">
-        Everyone with a game in the {lastYear} season, {lastPlayers.length} players, in alphabetical order by first name.
-      </p>
-      <div className="mt-2">
-        <button className={btn} onClick={copyPlayers}>{copiedPlayers ? "Copied" : "Copy the list"}</button>
-      </div>
-      <p className="mt-2 rounded-2xl border border-gray-100 p-4 text-[15px] leading-relaxed text-gray-900 select-all">
-        {lastPlayers.join(", ")}
-      </p>
-
-      <h3 className="mt-6 text-[17px] font-black text-gray-900">Every answer</h3>
-      <div className="mt-2 overflow-x-auto rounded-2xl border border-gray-100">
-        <table className="w-full border-collapse">
-          <thead><tr className="border-b border-gray-200">
+          <thead><tr style={{ background: NAVY }}>
             <th className={th}>Name</th><th className={th}>On the rosters</th><th className={th}>Summer team</th><th className={th}>Dates</th>
             <th className={th}>Email</th><th className={th}>Comments</th><th className={th}>Sent</th>
           </tr></thead>
           <tbody>
-            {view.rows.map(r => (
-              <tr key={r.id} className="border-b border-gray-100 last:border-0">
-                <td className={`${td} whitespace-nowrap font-bold`}>
-                  {byLabel[r.name] ? (
-                    <a href={"/player/" + byLabel[r.name].slug} target="_blank" rel="noopener noreferrer"
-                      className="inline-block rounded-lg border border-gray-900 px-2 py-1 text-gray-900 active:opacity-60">
-                      {r.name}
-                    </a>
-                  ) : r.name}
+            {view.rows.map((r, i) => (
+              <tr key={r.id} className="border-b border-gray-200 last:border-0"
+                style={{ background: i % 2 ? "#f5f7fb" : "#ffffff" }}>
+                <td className={`${td} whitespace-nowrap`}>
+                  <Person label={r.name} player={byLabel[r.name]} url={photoFor(r.name)} />
                 </td>
                 <td className={`${td} whitespace-nowrap`}>{byLabel[r.name] ? "Yes" : "Typed in"}</td>
-                <td className={`${td} whitespace-nowrap`}>{r.team}</td>
+                <td className={`${td} whitespace-nowrap`}>
+                  <span className="inline-flex items-center gap-2">
+                    <span className="inline-block h-4 w-4 rounded" style={{ background: teamColor(r.team) }} />
+                    {teamShort(r.team)}
+                  </span>
+                </td>
                 <td className={`${td} whitespace-nowrap`}>{r.dates.join(", ")}</td>
                 <td className={`${td} whitespace-nowrap`}>{r.email}</td>
                 <td className={td} style={{ minWidth: 240 }}>{r.comments}</td>
@@ -571,6 +668,19 @@ function ResultsPage({ players }) {
             ))}
           </tbody>
         </table>
+      </div>
+
+      <h3 className={h3}>{lastYear} league players</h3>
+      <div className="mt-3 rounded-3xl border-2 border-gray-200 bg-white p-4">
+        <p className="text-[16px] text-gray-900">
+          Everyone with a game in the {lastYear} season, {lastPlayers.length} players, in alphabetical order by first name.
+        </p>
+        <div className="mt-3">
+          <button className={btn} style={btnStyle} onClick={copyPlayers}>{copiedPlayers ? "Copied" : "Copy the list"}</button>
+        </div>
+        <p className="mt-3 text-[16px] leading-relaxed text-gray-900 select-all">
+          {lastPlayers.join(", ")}
+        </p>
       </div>
     </div>
   );
