@@ -168,6 +168,7 @@ function mockExport(roster) {
       },
     });
   }
+  responses.push({ ...responses[4], id: "dupe", created_at: new Date(2026, 11, 29, 12).toISOString() });
   return { slug: SLUG, title: TITLE, anonymous: true, responses,
     questions: [0, 1, 2, 3, 4].map(n => ({ id: "q" + n, position: n, prompt: "", type: "text" })) };
 }
@@ -481,6 +482,10 @@ function ResultsPage({ players }) {
   const [showLogin, setShowLogin] = useState(false);
   const [copied, setCopied] = useState(false);
   const [copiedPlayers, setCopiedPlayers] = useState(false);
+  // The two dates being compared. Empty until one is tapped, and until then
+  // the two most picked dates stand in.
+  const [cmpA, setCmpA] = useState("");
+  const [cmpB, setCmpB] = useState("");
 
   useEffect(() => {
     let alive = true;
@@ -509,7 +514,7 @@ function ResultsPage({ players }) {
     if (!data) return null;
     const q = {};
     data.questions.forEach(x => { q[x.position] = x.id; });
-    const rows = data.responses.map(r => {
+    const all = data.responses.map(r => {
       const a = r.answers || {};
       const text = (pos) => (a[q[pos]] && a[q[pos]].text) || "";
       const labels = (pos) => (a[q[pos]] && a[q[pos]].labels) || [];
@@ -518,12 +523,24 @@ function ResultsPage({ players }) {
         comments: text(POS.comments), team: labels(POS.team)[0] || "", dates: labels(POS.dates).filter(liveDate),
       };
     });
+    // One row per person. Someone who answered twice, from a second device,
+    // is matched on name or on email and keeps the later answer. The earlier
+    // one stays in the database and in the CSV.
+    const rows = [];
+    const seen = {};
+    [...all].sort((x, y) => String(y.at).localeCompare(String(x.at))).forEach(r => {
+      const keys = [r.name && "n:" + photoKey(bareName(r.name)), r.email && "e:" + r.email.trim().toLowerCase()].filter(Boolean);
+      if (keys.some(k => seen[k])) return;
+      keys.forEach(k => { seen[k] = true; });
+      rows.push(r);
+    });
+    rows.reverse();
     const count = (list) => {
       const m = {};
       list.forEach(k => { m[k] = (m[k] || 0) + 1; });
       return m;
     };
-    return { rows, teamCount: count(rows.map(r => r.team).filter(Boolean)) };
+    return { rows, dupes: all.length - rows.length, teamCount: count(rows.map(r => r.team).filter(Boolean)) };
   }, [data]);
 
   // Dates in the order they sit on the form, which survey_export does not
@@ -613,6 +630,48 @@ function ResultsPage({ players }) {
   });
   const best = Math.max(0, ...dateRows.map(d => d.who.length));
 
+  // Compare two dates: who is only on the first, only on the second, on both.
+  const ranked = [...dateRows].sort((a, b) => b.who.length - a.who.length);
+  const dateA = dateRows.find(d => d.label === cmpA) || ranked[0];
+  const dateB = dateRows.find(d => d.label === cmpB && d !== dateA) || ranked.find(d => d !== dateA);
+  const cmp = dateA && dateB ? {
+    onlyA: dateA.who.filter(r => !dateB.who.includes(r)),
+    onlyB: dateB.who.filter(r => !dateA.who.includes(r)),
+    both: dateA.who.filter(r => dateB.who.includes(r)),
+  } : null;
+  const pickRow = (label, chosen, other, set, setOther) => (
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      <span className="w-full text-[16px] font-black text-gray-900 sm:w-28">{label}</span>
+      {dateRows.map(d => {
+        const on = d === chosen;
+        return (
+          <button key={d.label} type="button" aria-pressed={on}
+            onClick={() => { if (d === other) setOther(chosen.label); set(d.label); }}
+            className="rounded-xl border-2 px-3 py-2 text-[16px] font-bold active:opacity-60"
+            style={on ? { background: NAVY, borderColor: NAVY, color: "#ffffff" } : { background: "#ffffff", borderColor: NAVY, color: INK }}>
+            {d.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+  const cmpColumn = (title, rows, gold) => (
+    <div className="rounded-3xl border-2 border-gray-200 bg-white p-3">
+      <div className="flex items-center gap-4 rounded-2xl px-4 py-3"
+        style={{ background: gold ? GOLD : NAVY, color: gold ? INK : "#ffffff" }}>
+        <span className="text-[20px] font-black leading-tight">{title}</span>
+        <span className="ml-auto text-[36px] font-black leading-none">{rows.length}</span>
+      </div>
+      {rows.length > 0 ? (
+        <div className="mt-3 space-y-1.5">
+          {rows.map(r => (
+            <RosterRow key={r.id} row={r} player={byLabel[r.name]} url={photoFor(r.name)} />
+          ))}
+        </div>
+      ) : <p className="mt-3 px-1 text-[16px] text-gray-900">Nobody.</p>}
+    </div>
+  );
+
   // The season before the tournament: the newest year anyone has on record.
   const lastYear = players.reduce((m, x) => Math.max(m, x.year), 0);
   const lastPlayers = players.filter(x => x.year === lastYear).map(x => x.name).sort((x, y) => x.localeCompare(y));
@@ -638,7 +697,8 @@ function ResultsPage({ players }) {
 
   return (
     <div className="pb-24 pt-1">
-      <Hero intro={`${total} ${total === 1 ? "person has" : "people have"} answered.`} />
+      <Hero intro={`${total} ${total === 1 ? "person has" : "people have"} answered.${
+        view.dupes ? ` ${view.dupes} repeat ${view.dupes === 1 ? "answer is" : "answers are"} left out.` : ""}`} />
       <div className="mt-3 flex flex-wrap gap-2">
         <button className={btn} style={btnStyle} onClick={load}>Refresh</button>
         <button className={btn} style={btnStyle} onClick={copyCsv}>{copied ? "Copied" : "Copy as CSV"}</button>
@@ -684,6 +744,21 @@ function ResultsPage({ players }) {
           );
         })}
       </div>
+
+      {cmp && (
+        <>
+          <h3 className={h3}>Compare two dates</h3>
+          <div className="mt-3 rounded-3xl border-2 border-gray-200 bg-white p-4">
+            {pickRow("First date", dateA, dateB, setCmpA, setCmpB)}
+            {pickRow("Second date", dateB, dateA, setCmpB, setCmpA)}
+          </div>
+          <div className="mt-3 grid items-start gap-3 md:grid-cols-3">
+            {cmpColumn(`Only ${dateA.label}`, cmp.onlyA, true)}
+            {cmpColumn(`Only ${dateB.label}`, cmp.onlyB, true)}
+            {cmpColumn("Both dates", cmp.both, false)}
+          </div>
+        </>
+      )}
 
       <h3 className={h3}>Summer team</h3>
       <div className="mt-3 overflow-x-auto rounded-3xl border-2 border-gray-200 bg-white">
