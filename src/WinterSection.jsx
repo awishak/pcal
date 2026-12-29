@@ -1,7 +1,8 @@
 // 2027 winter tournament date availability.
 //
 // The form lives at /winter (unlisted, the link gets sent around) and the
-// commissioner's view of the answers at /winterresults.
+// answers at /winterresults, for the commissioner, the team reps and the
+// registrars.
 //
 // Storage is the surveys feature, slug winter-2027, created by
 // supabase/winter_2027_dates.sql. Questions are found by position, which is
@@ -17,8 +18,11 @@
 // link the player page. Email is always typed.
 //
 // No login to answer. One answer per device, enforced by survey_submit.
-// The results page reads survey_export, which the database only returns to
-// the survey's owner, so hiding the page is not what keeps answers private.
+// The results page reads winter_2027_export (supabase/winter_2027_staff_access.sql),
+// which the database only returns to the survey's owner and to logins holding
+// the commissioner, admin, team_rep or registrar role, so hiding the page is
+// not what keeps answers private. Until that file has been run the page falls
+// back to survey_export, which answers the owner alone.
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "./supabase";
@@ -360,9 +364,12 @@ function ResultsPage({ players }) {
 
   const load = useCallback(() => {
     setErr(""); setData(null);
-    exportSurvey(supabase, SLUG)
-      .then(setData)
-      .catch(e => setErr(e.message || "Could not load the answers."));
+    supabase.rpc("winter_2027_export").then(({ data: d, error }) => {
+      if (!error && d) { setData(d); return; }
+      exportSurvey(supabase, SLUG)
+        .then(setData)
+        .catch(() => setErr("This login cannot open the answers."));
+    });
   }, []);
 
   useEffect(() => { if (session) load(); }, [session, load]);
@@ -418,7 +425,7 @@ function ResultsPage({ players }) {
     return (
       <Shell>
         <Card>
-          <p className="text-[15px] text-gray-900 mb-3">The answers are for the commissioner. Log in to see them.</p>
+          <p className="text-[15px] text-gray-900 mb-3">The answers are for the team reps. Log in to see them.</p>
           <button onClick={() => setShowLogin(true)}
             className="w-full rounded-2xl bg-gray-900 px-4 py-3 text-[15px] font-black text-white active:opacity-60">
             Log in
@@ -437,7 +444,7 @@ function ResultsPage({ players }) {
         <Card>
           <p className="text-[15px] font-bold text-red-700">{err}</p>
           <p className="text-[15px] text-gray-900 mt-2">
-            Logged in as {session.user ? session.user.email : "someone"}. Only the commissioner's login can open this.
+            Logged in as {session.user ? session.user.email : "someone"}. Only a team rep's login can open this.
           </p>
         </Card>
       </Shell>
