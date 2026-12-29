@@ -27,6 +27,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "./supabase";
 import { LoginModal } from "./LiveSection";
+import PlayerPhoto from "./PlayerPhoto.jsx";
 import { CHART_TEAM_COLORS, TEAM_COLORS, textOnTeam } from "./teamColors.js";
 import {
   fetchSurvey,
@@ -70,8 +71,7 @@ const initials = (name) => bareName(name).split(/\s+/).filter(Boolean).map(w => 
 function Face({ name, url, size = 40 }) {
   const box = { width: size, height: size };
   if (url) {
-    return <img src={url} alt="" loading="lazy" className="shrink-0 rounded-full"
-      style={{ ...box, objectFit: "cover", objectPosition: "top center", background: "#dfe6f1" }} />;
+    return <PlayerPhoto url={url} size={size} />;
   }
   return (
     <span aria-hidden="true" className="flex shrink-0 items-center justify-center rounded-full font-black"

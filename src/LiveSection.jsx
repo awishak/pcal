@@ -26,6 +26,7 @@ import { supabase, adminInsertGameLog, adminDeleteGameLogForGame, fetchGameLogFo
   requestLoginCode, verifyLoginCode, signOutUser, getCurrentSession, onAuthStateChange } from "./supabase.js";
 import { locationAddress, mapsUrl } from "./locations.js";
 import { canonicalKey } from "./playerNames.js";
+import PlayerPhoto from "./PlayerPhoto.jsx";
 import { TEAM_COLORS, CHART_TEAM_COLORS, TEAM_TEXT_ON_BG, textOnTeam } from "./teamColors.js";
 
 // Renders a location name with a tappable Google Maps link to its address
@@ -698,11 +699,8 @@ function PlayerAvatar({ name, team, size = 40, square = false }) {
   const shape = square ? "" : "rounded-full";
   if (url) {
     return (
-      <img src={url} alt={name}
-        style={{ width: size, height: size, objectFit: "cover", objectPosition: "top center" }}
-        className={`${shape} flex-shrink-0 bg-gray-100`}
-        onError={(e) => { e.currentTarget.style.display = "none"; }}
-      />
+      <PlayerPhoto url={url} size={size} square={square} alt={name}
+        onError={(e) => { e.currentTarget.style.display = "none"; }} />
     );
   }
   // No photo yet: a neutral grey silhouette rather than initials, so an

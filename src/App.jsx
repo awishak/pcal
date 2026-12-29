@@ -22,6 +22,7 @@ import WinterSection from "./WinterSection.jsx";
 import { PLAYER_MERGE } from "./playerNames.js";
 // App keeps its own TEAM_COLORS (see below); only the contrast helper is shared.
 import { textOnTeam } from "./teamColors.js";
+import PlayerPhoto from "./PlayerPhoto.jsx";
 import { buildElo, eloHindsight, eloFinals, eloTeam, eloTeamGames, eloAbove, ELO_START, ELO_K, ELO_CARRYOVER } from "./elo.js";
 import { buildCareers, eligiblePool, similarityTables, CEILINGS, DEFAULT_CEILING, MIN_SEASONS } from "./similarity.js";
 // Season data is derived from GAME_LOG once it loads, by rebuildDerived().
@@ -17194,7 +17195,7 @@ function ThAvatar({ name, size, photoUrl, square = false }) {
   const s = { width: size, height: size };
   const shape = square ? "rounded-none" : "rounded-full";
   if (photoUrl && !thIsGuest(name)) {
-    return <img src={photoUrl} alt="" style={{ ...s, objectFit: "cover", objectPosition: "top center" }} className={`${shape} flex-shrink-0 bg-gray-100`} />;
+    return <PlayerPhoto url={photoUrl} size={size} square={square} />;
   }
   return (
     <div style={s} className={`${shape} flex-shrink-0 bg-gray-200 flex items-center justify-center text-gray-500 font-bold`} >
