@@ -43,6 +43,12 @@ const TITLE = "2027 Winter Tournament Interest Form";
 const POS = { dates: 0, team: 1, name: 2, email: 3, comments: 4 };
 const MIN_DATES = 3;
 
+// Dates taken off the table. They stay in the database, with the answers
+// already given to them, and in the CSV. The form stops offering them and the
+// results page stops showing them.
+const DROPPED_DATES = ["Sun Jan 10"];
+const liveDate = (label) => !DROPPED_DATES.includes(label);
+
 // The form wears the league's navy and gold, the same card the link preview
 // shows, so the page somebody lands on looks like the picture they tapped.
 const NAVY = "#1b4585";
@@ -266,7 +272,12 @@ function Form({ survey, players, respondentKey, onDone }) {
     survey.questions.forEach(q => { m[q.position] = q; });
     return m;
   }, [survey]);
-  const qDates = byPos[POS.dates], qTeam = byPos[POS.team], qName = byPos[POS.name];
+  const qDates = useMemo(() => {
+    const q = byPos[POS.dates];
+    return q ? { ...q, options: q.options.filter(o => liveDate(o.label)) } : q;
+  }, [byPos]);
+  const qTeam = byPos[POS.team];
+  const qName = byPos[POS.name];
   const qEmail = byPos[POS.email], qComments = byPos[POS.comments];
 
   const [dates, setDates] = useState([]);
@@ -504,7 +515,7 @@ function ResultsPage({ players }) {
       const labels = (pos) => (a[q[pos]] && a[q[pos]].labels) || [];
       return {
         id: r.id, at: r.created_at, name: text(POS.name), email: text(POS.email),
-        comments: text(POS.comments), team: labels(POS.team)[0] || "", dates: labels(POS.dates),
+        comments: text(POS.comments), team: labels(POS.team)[0] || "", dates: labels(POS.dates).filter(liveDate),
       };
     });
     const count = (list) => {
@@ -523,7 +534,7 @@ function ResultsPage({ players }) {
     fetchSurvey(supabase, SLUG).then(s => {
       if (!alive || !s) return;
       const dq = s.questions.find(x => x.position === POS.dates);
-      if (dq) setDateOrder(dq.options.map(o => o.label));
+      if (dq) setDateOrder(dq.options.map(o => o.label).filter(liveDate));
     }).catch(() => {});
     return () => { alive = false; };
   }, []);
