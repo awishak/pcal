@@ -27,7 +27,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { supabase } from "./supabase";
 import { LoginModal } from "./LiveSection";
-import { CHART_TEAM_COLORS } from "./teamColors.js";
+import { CHART_TEAM_COLORS, TEAM_COLORS, textOnTeam } from "./teamColors.js";
 import {
   fetchSurvey,
   hasResponded,
@@ -86,6 +86,60 @@ function Person({ label, player, url }) {
     : <span className={cls} style={style}>{inner}</span>;
 }
 
+// The three running the tournament. On each date they sit above the roster,
+// larger, when they can make it.
+const LEADS = ["Andrew Ishak", "Andrew Sharkawy", "Marios Tawdros"].map(photoKey);
+const isLead = (label) => LEADS.includes(photoKey(bareName(label)));
+
+// The team a person is shown with: the summer team they answered, and for
+// someone who did not play last summer, none.
+const NO_TEAM = "#57534e";
+function TeamTag({ code }) {
+  if (!code) return null;
+  return (
+    <span className="shrink-0 rounded-md px-2 py-0.5 text-[15px] font-black"
+      style={{ background: TEAM_COLORS[code] || NO_TEAM, color: textOnTeam(code) }}>{code}</span>
+  );
+}
+
+// A lead: a large face with the name joined underneath, the team's colour
+// around both.
+function LeadCard({ row, player, url }) {
+  const code = TEAM_CODE[row.team] || "";
+  const color = TEAM_COLORS[code] || NO_TEAM;
+  const cls = "flex min-w-0 flex-col items-center overflow-hidden rounded-2xl border-[3px] bg-white pt-3";
+  const inner = (
+    <>
+      <Face name={row.name} url={url} size={76} />
+      <span className="mt-2 flex items-center gap-1.5 px-1">
+        <TeamTag code={code} />
+      </span>
+      <span className="mt-2 block w-full px-1 py-1.5 text-center text-[16px] font-black leading-tight"
+        style={{ background: color, color: textOnTeam(code) }}>{bareName(row.name)}</span>
+    </>
+  );
+  return player
+    ? <a href={"/player/" + player.slug} target="_blank" rel="noopener noreferrer" className={cls + " active:opacity-60"} style={{ borderColor: color }}>{inner}</a>
+    : <div className={cls} style={{ borderColor: color }}>{inner}</div>;
+}
+
+// One line of a date's roster: face, name, team, boxed in the team's colour.
+function RosterRow({ row, player, url }) {
+  const code = TEAM_CODE[row.team] || "";
+  const color = TEAM_COLORS[code] || NO_TEAM;
+  const cls = "flex items-center gap-3 rounded-xl border-2 bg-white py-1 pl-1 pr-2";
+  const inner = (
+    <>
+      <Face name={row.name} url={url} size={40} />
+      <span className="min-w-0 flex-1 truncate text-[16px] font-bold" style={{ color: INK }}>{bareName(row.name) || "(no name)"}</span>
+      <TeamTag code={code} />
+    </>
+  );
+  return player
+    ? <a href={"/player/" + player.slug} target="_blank" rel="noopener noreferrer" className={cls + " active:opacity-60"} style={{ borderColor: color }}>{inner}</a>
+    : <div className={cls} style={{ borderColor: color }}>{inner}</div>;
+}
+
 // Local only: `npm run dev` and /winterresults?mock shows the results page
 // with made-up answers, so the layout can be checked without a login. The
 // build drops this, since import.meta.env.DEV is false there.
@@ -94,6 +148,7 @@ function mockExport(roster) {
   const dates = ["Sun Jan 10", "Sat Jan 23", "Sat Jan 30", "Sat Feb 6", "Sun Feb 7", "Sat Feb 20", "Sun Feb 21"];
   const teams = ["Hayward", "Modesto", "Pacific", "Pleasanton", "Sacramento", "San Jose", "I did not play this last summer."];
   const responses = [];
+  const lead = roster.filter(x => isLead(x.name));
   for (let i = 0; i < 23; i++) {
     const picks = dates.filter((_, d) => (i * 7 + d * 5) % 11 < 5 + (d === 2 ? 4 : 0));
     responses.push({
@@ -101,7 +156,7 @@ function mockExport(roster) {
       answers: {
         q0: { labels: picks.length >= 3 ? picks : dates.slice(0, 3) },
         q1: { labels: [teams[i % teams.length]] },
-        q2: { text: i % 7 === 6 || !roster[i * 3] ? "Test Player " + (i + 1) : rosterLabel(roster[i * 3]) },
+        q2: { text: lead[i] ? rosterLabel(lead[i]) : i % 7 === 6 || !roster[i * 3] ? "Test Player " + (i + 1) : rosterLabel(roster[i * 3]) },
         q3: { text: "player" + (i + 1) + "@example.com" },
         q4: { text: i % 5 === 0 ? "Saturdays are better for me, and earlier in the day if we can." : "" },
       },
@@ -541,8 +596,9 @@ function ResultsPage({ players }) {
 
   const dateRows = (dateOrder.length ? dateOrder
     : [...new Set(view.rows.flatMap(r => r.dates))]).map(label => {
-    const who = view.rows.filter(r => r.dates.includes(label)).map(r => r.name);
-    return { label, who };
+    const who = view.rows.filter(r => r.dates.includes(label))
+      .sort((a, b) => bareName(a.name).localeCompare(bareName(b.name)));
+    return { label, who, leads: who.filter(r => isLead(r.name)), rest: who.filter(r => !isLead(r.name)) };
   });
   const best = Math.max(0, ...dateRows.map(d => d.who.length));
 
@@ -580,29 +636,39 @@ function ResultsPage({ players }) {
       </div>
 
       <h3 className={h3}>Who can make each date</h3>
-      <div className="mt-3 grid gap-3 md:grid-cols-2">
+      <div className="mt-3 grid items-start gap-3 md:grid-cols-2 xl:grid-cols-3">
         {dateRows.map(d => {
           const n = d.who.length;
           const top = best > 0 && n === best;
           const parts = splitDate(d.label);
           return (
-            <div key={d.label} className="rounded-3xl border-2 bg-white p-4"
+            <div key={d.label} className="rounded-3xl border-2 bg-white p-3"
               style={{ borderColor: top ? GOLD : "#e5e7eb" }}>
-              <div className="flex items-center gap-4">
-                <div className="shrink-0 rounded-2xl px-3 py-3 text-center"
-                  style={{ background: top ? GOLD : NAVY, color: top ? INK : "#ffffff", minWidth: 116 }}>
+              <div className="flex items-center gap-4 rounded-2xl px-4 py-3"
+                style={{ background: top ? GOLD : NAVY, color: top ? INK : "#ffffff" }}>
+                <div>
                   <span className="block text-[15px] font-bold uppercase tracking-wider">{parts.day}</span>
-                  <span className="block whitespace-nowrap text-[26px] font-black leading-tight">{parts.rest}</span>
+                  <span className="block whitespace-nowrap text-[28px] font-black leading-tight">{parts.rest}</span>
                 </div>
-                <div className="min-w-0 flex-1">
-                  <p className="text-[20px] font-black leading-tight text-gray-900">{n} of {total} can make it</p>
-                  <div className="mt-2 h-3 rounded-full" style={{ background: "#dfe6f1" }}>
-                    <div className="h-3 rounded-full" style={{ background: NAVY, width: `${total ? (n / total) * 100 : 0}%` }} />
-                  </div>
-                  {top && <p className="mt-2 text-[16px] font-black" style={{ color: INK }}>Most picked</p>}
+                <div className="ml-auto text-right">
+                  <span className="block text-[40px] font-black leading-none">{n}</span>
+                  {top && <span className="block text-[15px] font-black">Most picked</span>}
                 </div>
               </div>
-              {n > 0 && <div className="mt-4">{people(d.who)}</div>}
+              {d.leads.length > 0 && (
+                <div className="mt-3 grid grid-cols-3 gap-2">
+                  {d.leads.map(r => (
+                    <LeadCard key={r.id} row={r} player={byLabel[r.name]} url={photoFor(r.name)} />
+                  ))}
+                </div>
+              )}
+              {d.rest.length > 0 && (
+                <div className="mt-3 space-y-1.5">
+                  {d.rest.map(r => (
+                    <RosterRow key={r.id} row={r} player={byLabel[r.name]} url={photoFor(r.name)} />
+                  ))}
+                </div>
+              )}
             </div>
           );
         })}
